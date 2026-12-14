@@ -23,9 +23,12 @@ export const positionAt = (
     return 0;
   }
 
-  const elapsedMs =
-    state.status === "playing" ? serverNowMs - state.anchorServerTimeMs : 0;
-  const positionMs = state.anchorPositionMs + elapsedMs * state.rate;
+  let positionMs = state.anchorPositionMs;
+  // Keep reads usable if an invalid playing state bypasses resumeAt.
+  if (state.status === "playing" && Number.isFinite(state.rate)) {
+    positionMs += (serverNowMs - state.anchorServerTimeMs) * state.rate;
+  }
+
   return Math.min(state.canonicalDurationMs, Math.max(0, positionMs));
 };
 
@@ -51,6 +54,10 @@ export const resumeAt = (
 ): PlaybackState => {
   if (state.status !== "paused") {
     return state;
+  }
+
+  if (!Number.isFinite(state.rate)) {
+    throw new RangeError("Playback rate must be finite to resume");
   }
 
   return { ...state, status: "playing", anchorServerTimeMs: serverNowMs };

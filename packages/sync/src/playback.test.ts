@@ -42,6 +42,38 @@ test("pausing freezes the position at the supplied server time", () => {
   expect(positionAt(paused, 10_000)).toBe(5000);
 });
 
+test("position en pause indépendante du rate", () => {
+  const paused = {
+    ...playing,
+    status: "paused",
+    anchorPositionMs: 5000,
+    rate: Number.NaN,
+  } as const;
+
+  expect(positionAt(paused, 10_000)).toBe(5000);
+});
+
+const nonFiniteRates = [
+  ["NaN", Number.NaN],
+  ["positive infinity", Number.POSITIVE_INFINITY],
+  ["negative infinity", Number.NEGATIVE_INFINITY],
+] as const;
+
+test.each(nonFiniteRates)(
+  "position falls back to the anchor when a playing state has rate %s",
+  (_label, rate) => {
+    const invalid = { ...playing, rate };
+
+    expect(positionAt(invalid, 10_000)).toBe(2000);
+  }
+);
+
+test.each(nonFiniteRates)("resuming rejects rate %s", (_label, rate) => {
+  const paused = { ...playing, status: "paused", rate } as const;
+
+  expect(() => resumeAt(paused, 10_000)).toThrow(RangeError);
+});
+
 test("resuming excludes the time spent paused from playback", () => {
   const paused = {
     ...playing,
