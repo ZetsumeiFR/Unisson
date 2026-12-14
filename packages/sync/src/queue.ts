@@ -28,20 +28,11 @@ type AdvanceResult =
 
 const invalidState = { ok: false, code: "INVALID_STATE" } as const;
 
-const hasValidVersion = (version: number): boolean =>
-  Number.isSafeInteger(version) && version >= 0;
-
 const validateQueue = (
   state: QueueState,
   expectedVersion: number
 ): QueueFailure | undefined => {
-  if (!(hasValidVersion(state.version) && hasValidVersion(expectedVersion))) {
-    return invalidState;
-  }
-  if (state.version !== expectedVersion) {
-    return { ok: false, code: "CONFLICT" };
-  }
-  if (state.version === Number.MAX_SAFE_INTEGER) {
+  if (!Number.isSafeInteger(state.version) || state.version < 0) {
     return invalidState;
   }
 
@@ -54,6 +45,13 @@ const validateQueue = (
       return invalidState;
     }
     ids.add(id);
+  }
+
+  if (state.version !== expectedVersion) {
+    return { ok: false, code: "CONFLICT" };
+  }
+  if (state.version === Number.MAX_SAFE_INTEGER) {
+    return invalidState;
   }
 };
 

@@ -118,26 +118,40 @@ const operations = [
   ["advance", advance],
 ] as const;
 
-test.each(operations)(
-  "%s rejects a stale version without mutating state",
-  (_label, operation) => {
+const invalidVersions = [
+  ["negative", -1],
+  ["fractional", 0.5],
+  ["NaN", Number.NaN],
+  ["infinite", Number.POSITIVE_INFINITY],
+  ["unsafe", Number.MAX_SAFE_INTEGER + 1],
+] as const;
+const mismatchedVersions = [
+  ["stale", 2],
+  ["future", 4],
+  ...invalidVersions,
+] as const;
+const conflictCases = operations.flatMap(([label, operation]) =>
+  mismatchedVersions.map(
+    ([kind, version]) => [label, kind, operation, version] as const
+  )
+);
+
+test.each(conflictCases)(
+  "%s conflicts with a %s expected version without mutating state",
+  (_label, _kind, operation, expectedVersion) => {
     const state = { ...queued, upcoming: [second] };
 
-    expect(operation(state, 2)).toEqual(conflict);
+    expect(operation(state, expectedVersion)).toEqual(conflict);
     expect(state).toEqual({ version: 3, current: first, upcoming: [second] });
   }
 );
 
-test.each([
-  [-1],
-  [0.5],
-  [Number.NaN],
-  [Number.POSITIVE_INFINITY],
-  [Number.MAX_SAFE_INTEGER + 1],
-] as const)("advance rejects invalid version %s on either side", (version) => {
-  expect(advance(empty, version)).toEqual(invalidState);
-  expect(advance({ ...empty, version }, version)).toEqual(invalidState);
-});
+test.each(invalidVersions)(
+  "advance rejects a %s stored version before comparing versions",
+  (_kind, version) => {
+    expect(advance({ ...empty, version }, 3)).toEqual(invalidState);
+  }
+);
 
 test("advance rejects a version that cannot be safely incremented", () => {
   const version = Number.MAX_SAFE_INTEGER;
@@ -149,7 +163,7 @@ test.each([
   ["duplicate upcoming IDs", { ...queued, upcoming: [second, second] }],
   ["an upcoming ID equal to the current ID", { ...queued, upcoming: [first] }],
 ] as const)("advance rejects a state with %s", (_label, state) => {
-  expect(advance(state, 3)).toEqual(invalidState);
+  expect(advance(state, 2)).toEqual(invalidState);
 });
 
 test.each([
