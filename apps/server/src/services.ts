@@ -1,3 +1,8 @@
+import type { Services } from "@unisson/api/context";
+import {
+  createSpotifyTokenReader,
+  unlinkSpotify,
+} from "@unisson/api/providers/spotify-account";
 import { createAuth } from "@unisson/auth";
 import { createDb } from "@unisson/db";
 
@@ -16,3 +21,20 @@ export const auth = createAuth(
   db,
   desktopOrigins
 );
+
+const getSpotifyAccessToken = createSpotifyTokenReader(
+  db,
+  auth,
+  ENV.SPOTIFY_ENABLED
+);
+
+export const createServices = (headers: Headers): Services => ({
+  env: {
+    spotifyEnabled: ENV.SPOTIFY_ENABLED,
+    appleEnabled: ENV.APPLE_MUSIC_ENABLED,
+    youtubeEnabled: ENV.YOUTUBE_MUSIC_ENABLED,
+    spotifyApiBaseUrl: ENV.SPOTIFY_API_BASE_URL,
+  },
+  getSpotifyAccessToken,
+  unlinkSpotify: (userId) => unlinkSpotify(db, auth, headers, userId),
+});

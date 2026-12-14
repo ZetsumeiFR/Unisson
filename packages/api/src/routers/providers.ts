@@ -1,0 +1,93 @@
+import { ORPCError } from "@orpc/server";
+import { provider, providerLink } from "@unisson/db/schema/unisson";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+
+import { getServices } from "../context";
+import { protectedProcedure } from "../index";
+import { providerMessages } from "../providers/messages";
+import { verifySpotify } from "../providers/spotify-account";
+
+export const providersRouter = {
+  status: protectedProcedure.handler(async ({ context }) => {
+    const { env } = getServices(context);
+    const links = await context.db
+      .select()
+      .from(providerLink)
+      .where(eq(providerLink.userId, context.session.user.id));
+    const status = (
+      name: typeof providerLink.$inferSelect.provider,
+      enabled: boolean
+    ) => {
+      const link = links.find((row) => row.provider === name);
+      return {
+        enabled,
+        linked: link?.status === "linked",
+        status: link?.status ?? null,
+        errorCode: link?.errorCode ?? null,
+        displayName: link?.displayName ?? null,
+      };
+    };
+    return {
+      spotify: status("spotify", env.spotifyEnabled),
+      apple: status("apple_music", env.appleEnabled),
+      youtube: status("youtube_music", env.youtubeEnabled),
+    };
+  }),
+
+  verifySpotify: protectedProcedure.handler(async ({ context }) => {
+    const services = getServices(context);
+    if (!services.env.spotifyEnabled) {
+      throw new ORPCError("FORBIDDEN");
+    }
+    const userId = context.session.user.id;
+    const token = await services.getSpotifyAccessToken(userId);
+    const result = token
+      ? await verifySpotify(token, services.env.spotifyApiBaseUrl)
+      : ({ status: "error", errorCode: "SPOTIFY_TOKEN_INVALID" } as const);
+    const values = {
+      externalId: null,
+      displayName: null,
+      ...result,
+    };
+    await context.db
+      .insert(providerLink)
+      .values({
+        id: crypto.randomUUID(),
+        userId,
+        provider: "spotify",
+        ...values,
+      })
+      .onConflictDoUpdate({
+        target: [providerLink.userId, providerLink.provider],
+        set: values,
+      });
+    if (result.status === "error") {
+      await services.unlinkSpotify(userId);
+      const code = result.errorCode;
+      throw new ORPCError("FORBIDDEN", {
+        message: providerMessages[code],
+        data: { code },
+      });
+    }
+    return result;
+  }),
+
+  unlink: protectedProcedure
+    .input(z.object({ provider: z.enum(provider.enumValues) }))
+    .handler(async ({ context, input }) => {
+      const userId = context.session.user.id;
+      if (input.provider === "spotify") {
+        await getServices(context).unlinkSpotify(userId);
+      }
+      await context.db
+        .delete(providerLink)
+        .where(
+          and(
+            eq(providerLink.userId, userId),
+            eq(providerLink.provider, input.provider)
+          )
+        );
+      return { linked: false };
+    }),
+};
