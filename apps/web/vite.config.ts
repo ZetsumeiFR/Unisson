@@ -6,7 +6,25 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   server: {
+    host: "127.0.0.1",
     port: 3001,
+    proxy: {
+      "/rpc": {
+        target: "http://127.0.0.1:3000",
+        changeOrigin: false,
+        ws: false,
+      },
+      "/api/auth": {
+        target: "http://127.0.0.1:3000",
+        changeOrigin: false,
+        ws: false,
+      },
+      "/api-reference": {
+        target: "http://127.0.0.1:3000",
+        changeOrigin: false,
+        ws: false,
+      },
+    },
   },
   resolve: {
     tsconfigPaths: true,

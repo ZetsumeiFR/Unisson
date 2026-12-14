@@ -21,7 +21,8 @@
       "**",
       "!packages/ui/src/components/**",
       "!apps/web/src/components/ui/**",
-      "!apps/web/src/components/reui/**"
+      "!apps/web/src/components/reui/**",
+      "!apps/web/src/reui/**"
     ]
   }
 }

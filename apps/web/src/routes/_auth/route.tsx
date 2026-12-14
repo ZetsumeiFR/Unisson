@@ -1,6 +1,13 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 
+import { AppShell } from "@/components/app-shell/app-shell";
 import { authClient } from "@/lib/auth-client";
+
+const AuthLayout = () => (
+  <AppShell>
+    <Outlet />
+  </AppShell>
+);
 
 export const Route = createFileRoute("/_auth")({
   component: AuthLayout,
@@ -14,7 +21,3 @@ export const Route = createFileRoute("/_auth")({
     return { session };
   },
 });
-
-function AuthLayout() {
-  return <Outlet />;
-}

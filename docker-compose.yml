@@ -9,7 +9,7 @@ services:
         - web_env
         - server_env
       args:
-        VITE_SERVER_URL: http://localhost:3000
+        VITE_SERVER_URL: http://127.0.0.1:3001
     init: true
     ports:
       - "127.0.0.1:3001:80"
@@ -45,7 +45,8 @@ services:
       - path: apps/server/.env
         required: false
     environment:
-      CORS_ORIGIN: http://localhost:3001
+      CORS_ORIGIN: http://127.0.0.1:3001
+      BETTER_AUTH_URL: http://127.0.0.1:3001
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@postgres:5432/unisson
     healthcheck:
       test:

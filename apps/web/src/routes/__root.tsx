@@ -7,6 +7,8 @@ import {
 } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import { Toaster } from "@unisson/ui/components/sonner";
+import { TooltipProvider } from "@unisson/ui/components/tooltip";
+import { MotionConfig } from "motion/react";
 
 import Header from "@/components/header";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -19,16 +21,40 @@ export interface RouterAppContext {
   queryClient: QueryClient;
 }
 
+const RootComponent = () => (
+  <>
+    <HeadContent />
+    <MotionConfig reducedMotion="user">
+      <ThemeProvider
+        attribute="class"
+        defaultTheme="dark"
+        disableTransitionOnChange
+        storageKey="vite-ui-theme"
+      >
+        <TooltipProvider>
+          <div className="grid min-h-svh grid-cols-1 grid-rows-[auto_1fr]">
+            <Header />
+            <Outlet />
+          </div>
+          <Toaster richColors />
+        </TooltipProvider>
+      </ThemeProvider>
+    </MotionConfig>
+    <TanStackRouterDevtools position="bottom-left" />
+    <ReactQueryDevtools buttonPosition="bottom-right" position="bottom" />
+  </>
+);
+
 export const Route = createRootRouteWithContext<RouterAppContext>()({
   component: RootComponent,
   head: () => ({
     meta: [
       {
-        title: "unisson",
+        title: "Unisson",
       },
       {
         name: "description",
-        content: "unisson is a web application",
+        content: "Écoutez ensemble, chacun sur son service",
       },
     ],
     links: [
@@ -39,25 +65,3 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
     ],
   }),
 });
-
-function RootComponent() {
-  return (
-    <>
-      <HeadContent />
-      <ThemeProvider
-        attribute="class"
-        defaultTheme="dark"
-        disableTransitionOnChange
-        storageKey="vite-ui-theme"
-      >
-        <div className="grid h-svh grid-rows-[auto_1fr]">
-          <Header />
-          <Outlet />
-        </div>
-        <Toaster richColors />
-      </ThemeProvider>
-      <TanStackRouterDevtools position="bottom-left" />
-      <ReactQueryDevtools buttonPosition="bottom-right" position="bottom" />
-    </>
-  );
-}
