@@ -7,7 +7,6 @@ import { Client } from "pg";
 import {
   closeTestDb,
   createTestDb,
-  ensureDatabaseExists,
   getTestDatabaseUrl,
   truncateAll,
 } from "./db";
@@ -20,6 +19,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!db) {
+    return;
+  }
   await truncateAll(db);
   await closeTestDb(db);
 });
@@ -42,19 +44,33 @@ test("inserts a jam then truncates it", async () => {
 
 test("refuses to truncate a database that is not a _test database", async () => {
   const probeUrl = new URL(getTestDatabaseUrl());
-  probeUrl.pathname = "/unisson_guardprobe";
-  await ensureDatabaseExists(probeUrl);
+  const probeName = `unisson_guardprobe_${crypto.randomUUID().replaceAll("-", "")}`;
+  probeUrl.pathname = `/${probeName}`;
 
+  const adminUrl = new URL(probeUrl);
+  adminUrl.pathname = "/postgres";
+  const admin = new Client({ connectionString: adminUrl.toString() });
   const seed = new Client({ connectionString: probeUrl.toString() });
   const probe = createDb({ DATABASE_URL: probeUrl.toString() });
+  let created = false;
   try {
+    await admin.connect();
+    const { rowCount } = await admin.query(
+      "SELECT 1 FROM pg_database WHERE datname = $1",
+      [probeName]
+    );
+    if (rowCount) {
+      throw new Error(`Refusing to use existing probe database "${probeName}"`);
+    }
+    await admin.query(`CREATE DATABASE "${probeName}"`);
+    created = true;
     await seed.connect();
     await seed.query("CREATE TABLE IF NOT EXISTS guard_witness (id int)");
     await seed.query("TRUNCATE guard_witness");
     await seed.query("INSERT INTO guard_witness VALUES (1)");
 
     await expect(truncateAll(probe)).rejects.toThrow(
-      'Refusing to truncate database "unisson_guardprobe"'
+      `Refusing to truncate database "${probeName}"`
     );
     const { rows } = await seed.query(
       "SELECT count(*)::int AS n FROM guard_witness"
@@ -62,14 +78,12 @@ test("refuses to truncate a database that is not a _test database", async () => 
     expect(rows[0].n).toBe(1);
   } finally {
     await probe.$client.end();
-    await seed.end();
-    const adminUrl = new URL(probeUrl);
-    adminUrl.pathname = "/postgres";
-    const admin = new Client({ connectionString: adminUrl.toString() });
-    await admin.connect();
-    await admin.query(
-      "DROP DATABASE IF EXISTS unisson_guardprobe WITH (FORCE)"
-    );
+    await seed.end().catch(() => undefined);
+    if (created) {
+      await admin.query(
+        `DROP DATABASE "${probeName.replaceAll('"', '""')}" WITH (FORCE)`
+      );
+    }
     await admin.end();
   }
 });
