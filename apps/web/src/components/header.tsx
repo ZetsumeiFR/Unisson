@@ -1,30 +1,71 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
+import { Separator } from "@unisson/ui/components/separator";
+import { RadioIcon } from "lucide-react";
 
 import { ModeToggle } from "./mode-toggle";
 import UserMenu from "./user-menu";
 
-export default function Header() {
-  const links = [
-    { to: "/", label: "Home" },
-    { to: "/dashboard", label: "Dashboard" },
-  ] as const;
+const AUTH_PREFIXES = [
+  "/dashboard",
+  "/reglages",
+  "/appairage",
+  "/onboarding",
+  "/jams",
+] as const;
+
+const isShellPathname = (pathname: string): boolean => {
+  for (const prefix of AUTH_PREFIXES) {
+    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export interface HeaderProps {
+  readonly inShell?: boolean;
+  readonly leading?: React.ReactNode;
+  readonly title?: string;
+}
+
+const Header = ({ inShell = false, leading, title }: HeaderProps) => {
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+
+  if (!inShell && isShellPathname(pathname)) {
+    return null;
+  }
 
   return (
-    <div>
-      <div className="flex flex-row items-center justify-between px-2 py-1">
-        <nav className="flex gap-4 text-lg">
-          {links.map(({ to, label }) => (
-            <Link key={to} to={to}>
-              {label}
-            </Link>
-          ))}
-        </nav>
-        <div className="flex items-center gap-2">
-          <ModeToggle />
-          <UserMenu />
-        </div>
+    <header className="bg-background flex h-12 shrink-0 items-center justify-between border-b px-4">
+      <div className="flex min-w-0 items-center gap-2">
+        {leading ? (
+          <>
+            {leading}
+            <Separator className="my-auto h-4" orientation="vertical" />
+          </>
+        ) : null}
+        {title ? (
+          <h1 className="truncate text-sm font-semibold tracking-tight">
+            {title}
+          </h1>
+        ) : (
+          <Link
+            className="flex items-center gap-2 text-sm font-semibold tracking-tight"
+            to="/"
+          >
+            <RadioIcon aria-hidden="true" className="size-4" />
+            <span>Unisson</span>
+          </Link>
+        )}
       </div>
-      <hr />
-    </div>
+      <div className="flex items-center gap-2">
+        <UserMenu />
+        <ModeToggle />
+      </div>
+    </header>
   );
-}
+};
+
+export default Header;
