@@ -1,4 +1,27 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-  "extends": ["ultracite/biome/core", "ultracite/biome/react", "ultracite/biome/tanstack"],
+  "extends": [
+    "ultracite/biome/core",
+    "ultracite/biome/react",
+    "ultracite/biome/tanstack"
+  ],
+  "files": {
+    "includes": [
+      "!!.agents",
+      "!!.omo",
+      "!!.mcp.json",
+      "!!skills-lock.json",
+      "!!apps/web/components.json",
+      "!!packages/ui/components.json",
+      "!!apps/web/src-tauri"
+    ]
+  },
+  "linter": {
+    "includes": [
+      "**",
+      "!packages/ui/src/components/**",
+      "!apps/web/src/components/ui/**",
+      "!apps/web/src/components/reui/**"
+    ]
+  }
 }

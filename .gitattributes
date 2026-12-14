@@ -1,0 +1,15 @@
+* text=auto eol=lf
+
+*.png -text
+*.jpg -text
+*.jpeg -text
+*.gif -text
+*.ico -text
+*.icns -text
+*.webp -text
+*.woff -text
+*.woff2 -text
+*.ttf -text
+*.p8 -text
+*.exe -text
+*.dll -text

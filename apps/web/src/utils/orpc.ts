@@ -39,12 +39,11 @@ function getServerUrl(url: string) {
 
 export const link = new RPCLink({
   url: `${getServerUrl(ENV.VITE_SERVER_URL)}/rpc`,
-  fetch(url, options) {
-    return fetch(url, {
+  fetch: (url, options) =>
+    fetch(url, {
       ...options,
       credentials: "include",
-    });
-  },
+    }),
 });
 
 export const client: AppRouterClient = createORPCClient(link);

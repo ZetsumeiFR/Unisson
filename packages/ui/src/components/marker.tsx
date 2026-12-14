@@ -15,7 +15,7 @@ const markerVariants = cva(
         border: "border-b border-border pb-2",
       },
     },
-  },
+  }
 );
 
 function Marker({
@@ -30,7 +30,7 @@ function Marker({
       {
         className: cn(markerVariants({ variant, className })),
       },
-      props,
+      props
     ),
     render,
     state: {
@@ -43,9 +43,12 @@ function Marker({
 function MarkerIcon({ className, ...props }: React.ComponentProps<"span">) {
   return (
     <span
-      data-slot="marker-icon"
       aria-hidden="true"
-      className={cn("size-3.5 shrink-0 [&_svg:not([class*='size-'])]:size-3.5", className)}
+      className={cn(
+        "size-3.5 shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        className
+      )}
+      data-slot="marker-icon"
       {...props}
     />
   );
@@ -54,14 +57,14 @@ function MarkerIcon({ className, ...props }: React.ComponentProps<"span">) {
 function MarkerContent({ className, ...props }: React.ComponentProps<"span">) {
   return (
     <span
-      data-slot="marker-content"
       className={cn(
         "min-w-0 wrap-break-word group-data-[variant=separator]/marker:flex-none group-data-[variant=separator]/marker:text-center *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
-        className,
+        className
       )}
+      data-slot="marker-content"
       {...props}
     />
   );
 }
 
-export { Marker, MarkerIcon, MarkerContent, markerVariants };
+export { Marker, MarkerContent, MarkerIcon, markerVariants };
