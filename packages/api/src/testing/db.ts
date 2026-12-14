@@ -35,7 +35,7 @@ export const getTestDatabaseUrl = (databaseUrl: string = ENV.DATABASE_URL) => {
   return url.toString();
 };
 
-const ensureDatabaseExists = async (testUrl: URL) => {
+export const ensureDatabaseExists = async (testUrl: URL) => {
   const name = decodeURIComponent(testUrl.pathname.slice(1));
   const adminUrl = new URL(testUrl);
   adminUrl.pathname = `/${MAINTENANCE_DATABASE}`;
@@ -70,8 +70,24 @@ export const createTestDb = async (): Promise<Database> => {
   return db;
 };
 
-/** Empties every table of the public schema (domain + auth), resetting identities. */
+const assertTestDatabase = async (db: Database) => {
+  const { rows } = await db.execute<{ name: string }>(
+    sql`SELECT current_database() AS name`
+  );
+  const name = rows[0]?.name;
+  if (!name?.endsWith(TEST_SUFFIX)) {
+    throw new Error(
+      `Refusing to truncate database "${name}": only databases whose name ends with "${TEST_SUFFIX}" can be truncated.`
+    );
+  }
+};
+
+/**
+ * Empties every table of the public schema (domain + auth), resetting identities.
+ * Throws before any TRUNCATE unless the handle points at a "_test" database.
+ */
 export const truncateAll = async (db: Database) => {
+  await assertTestDatabase(db);
   await db.execute(sql`
     DO $$
     DECLARE tables text;
