@@ -59,11 +59,11 @@ export const pauseAt = (
   state: PlaybackState,
   serverNowMs: number
 ): PlaybackState => {
+  requireFiniteServerTime(serverNowMs);
+
   if (state.status !== "playing") {
     return state;
   }
-
-  requireFiniteServerTime(serverNowMs);
 
   return {
     ...state,
@@ -77,6 +77,8 @@ export const resumeAt = (
   state: PlaybackState,
   serverNowMs: number
 ): PlaybackState => {
+  requireFiniteServerTime(serverNowMs);
+
   if (state.status !== "paused") {
     return state;
   }
@@ -84,7 +86,6 @@ export const resumeAt = (
   if (!Number.isFinite(state.rate)) {
     throw new RangeError("Playback rate must be finite to resume");
   }
-  requireFiniteServerTime(serverNowMs);
 
   return { ...state, status: "playing", anchorServerTimeMs: serverNowMs };
 };
@@ -94,16 +95,17 @@ export const seekTo = (
   positionMs: number,
   serverNowMs: number
 ): PlaybackState => {
+  requireFiniteServerTime(serverNowMs);
+
   if (
-    state.status === "idle" ||
-    !Number.isFinite(state.canonicalDurationMs) ||
     !Number.isFinite(positionMs) ||
     positionMs < 0 ||
+    state.status === "idle" ||
+    !Number.isFinite(state.canonicalDurationMs) ||
     positionMs >= state.canonicalDurationMs
   ) {
     throw new RangeError("Seek position must be within the current item");
   }
-  requireFiniteServerTime(serverNowMs);
 
   return {
     ...state,

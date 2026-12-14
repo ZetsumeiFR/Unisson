@@ -217,23 +217,31 @@ test.each([
 );
 
 const clockTransitions = [
-  ["pausing", (timeMs: number) => pauseAt(playing, timeMs)],
+  ["pauseAt", pauseAt],
+  ["resumeAt", resumeAt],
   [
-    "resuming",
-    (timeMs: number) => resumeAt({ ...playing, status: "paused" }, timeMs),
+    "seekTo",
+    (state: PlaybackState, timeMs: number) => seekTo(state, 5000, timeMs),
   ],
-  ["seeking", (timeMs: number) => seekTo(playing, 5000, timeMs)],
+] as const;
+const playbackStates = [
+  idle,
+  playing,
+  { ...playing, status: "paused" },
 ] as const;
 const invalidClockCases = clockTransitions.flatMap(([label, transition]) =>
-  nonFiniteNumbers.map(
-    ([timeLabel, timeMs]) => [label, timeLabel, transition, timeMs] as const
+  playbackStates.flatMap((state) =>
+    nonFiniteNumbers.map(
+      ([timeLabel, timeMs]) =>
+        [label, timeLabel, state.status, transition, state, timeMs] as const
+    )
   )
 );
 
 test.each(invalidClockCases)(
-  "%s rejects a server time of %s",
-  (_label, _timeLabel, transition, timeMs) => {
-    expect(() => transition(timeMs)).toThrow(RangeError);
+  "%s rejects a server time of %s from %s",
+  (_label, _timeLabel, _status, transition, state, timeMs) => {
+    expect(() => transition(state, timeMs)).toThrow(RangeError);
   }
 );
 
