@@ -32,7 +32,7 @@ const RootComponent = () => (
         storageKey="vite-ui-theme"
       >
         <TooltipProvider>
-          <div className="grid min-h-svh grid-rows-[auto_1fr]">
+          <div className="grid min-h-svh grid-cols-1 grid-rows-[auto_1fr]">
             <Header />
             <Outlet />
           </div>

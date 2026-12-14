@@ -4,12 +4,7 @@ import appleMusicLogo from "@/assets/providers/apple-music.svg";
 import spotifyLogo from "@/assets/providers/spotify.svg";
 import youtubeMusicLogo from "@/assets/providers/youtube-music.svg";
 
-export type ProviderId =
-  | "spotify"
-  | "apple_music"
-  | "apple-music"
-  | "youtube_music"
-  | "youtube-music";
+export type ProviderId = "spotify" | "apple_music" | "youtube_music";
 
 const PROVIDER_METADATA: Record<
   ProviderId,
@@ -23,15 +18,7 @@ const PROVIDER_METADATA: Record<
     alt: "Apple Music",
     src: appleMusicLogo,
   },
-  "apple-music": {
-    alt: "Apple Music",
-    src: appleMusicLogo,
-  },
   youtube_music: {
-    alt: "YouTube Music",
-    src: youtubeMusicLogo,
-  },
-  "youtube-music": {
     alt: "YouTube Music",
     src: youtubeMusicLogo,
   },
@@ -40,13 +27,14 @@ const PROVIDER_METADATA: Record<
 export interface ProviderLogoProps {
   readonly className?: string;
   readonly provider: ProviderId;
+  /** Width and height in px. Spotify's guidelines set a 21px minimum. */
   readonly size?: number;
 }
 
 export const ProviderLogo = ({
   provider,
   className,
-  size = 20,
+  size = 24,
 }: ProviderLogoProps) => {
   const meta = PROVIDER_METADATA[provider];
 

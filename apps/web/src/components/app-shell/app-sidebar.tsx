@@ -10,6 +10,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  useSidebar,
 } from "@unisson/ui/components/sidebar";
 import {
   LayoutDashboardIcon,
@@ -49,6 +50,9 @@ export const AppSidebar = () => {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
+  // The mobile sheet hides tooltips without unmounting them, and a mounted
+  // tooltip takes the first Escape, so closing the sheet would need two.
+  const { isMobile } = useSidebar();
 
   return (
     <Sidebar collapsible="icon">
@@ -58,7 +62,7 @@ export const AppSidebar = () => {
             <SidebarMenuButton
               render={<Link to="/" />}
               size="sm"
-              tooltip="Unisson"
+              tooltip={isMobile ? undefined : "Unisson"}
             >
               <RadioIcon aria-hidden="true" />
               <span className="truncate font-semibold tracking-tight">
@@ -83,7 +87,7 @@ export const AppSidebar = () => {
                       isActive={active}
                       render={<Link to={item.href} />}
                       size="sm"
-                      tooltip={item.label}
+                      tooltip={isMobile ? undefined : item.label}
                     >
                       <Icon aria-hidden="true" />
                       <span className="truncate">{item.label}</span>
