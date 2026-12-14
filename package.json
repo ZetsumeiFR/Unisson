@@ -1,0 +1,68 @@
+{
+  "name": "unisson",
+  "private": true,
+  "workspaces": {
+    "packages": [
+      "apps/*",
+      "packages/*"
+    ],
+    "catalog": {
+      "zod": "^4.6.7",
+      "typescript": "^6.0.3",
+      "@types/bun": "^1.4.4",
+      "varlock": "1.25.0",
+      "@orpc/server": "^1.17.3",
+      "@orpc/openapi": "^1.17.3",
+      "@orpc/zod": "^1.17.3",
+      "better-auth": "1.7.30",
+      "lucide-react": "^1.89.0",
+      "next-themes": "^0.4.6",
+      "react": "^19.3.1",
+      "react-dom": "^19.3.1",
+      "sonner": "^2.0.8",
+      "@orpc/client": "^1.17.3",
+      "@types/react": "^19.3.0",
+      "@types/react-dom": "^19.3.0",
+      "tailwindcss": "^4.3.5",
+      "drizzle-orm": "1.0.0-rc.6"
+    }
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "check-types": "turbo run check-types",
+    "dev:web": "turbo run dev -F web --",
+    "dev:server": "turbo run dev -F server --",
+    "db:push": "turbo run db:push -F @unisson/db --",
+    "db:studio": "turbo run db:studio -F @unisson/db --",
+    "db:generate": "turbo run db:generate -F @unisson/db --",
+    "db:migrate": "turbo run db:migrate -F @unisson/db --",
+    "db:start": "docker compose up -d postgres",
+    "db:watch": "docker compose up postgres",
+    "db:stop": "docker compose stop postgres",
+    "db:down": "docker compose down postgres",
+    "docker:build": "docker compose build",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f",
+    "env:generate": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./packages/db/",
+    "postinstall": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./packages/db/",
+    "auth:generate": "cd apps/server && bun run auth:generate",
+    "check": "ultracite check",
+    "fix": "ultracite fix"
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/bun": "catalog:",
+    "@unisson/config": "workspace:*",
+    "turbo": "^2.11.14",
+    "typescript": "catalog:",
+    "ultracite": "8.3.2",
+    "varlock": "catalog:"
+  },
+  "packageManager": "bun@1.4.5"
+}

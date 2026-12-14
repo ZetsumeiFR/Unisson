@@ -1,0 +1,25 @@
+{
+  "name": "@unisson/api",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "check-types": "tsc -b"
+  },
+  "dependencies": {
+    "@orpc/client": "catalog:",
+    "@orpc/openapi": "catalog:",
+    "@orpc/server": "catalog:",
+    "@orpc/zod": "catalog:",
+    "@unisson/auth": "workspace:*",
+    "@unisson/db": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@unisson/config": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

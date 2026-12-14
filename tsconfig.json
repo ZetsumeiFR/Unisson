@@ -1,0 +1,3 @@
+{
+  "extends": "@unisson/config/tsconfig.base.json"
+}
