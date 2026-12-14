@@ -253,3 +253,76 @@ test.each(nonFiniteNumbers)(
     expect(() => seekTo(state, 0, 3000)).toThrow(RangeError);
   }
 );
+
+const nonFiniteValues = nonFiniteNumbers.map(([, value]) => value);
+const invalidRevisions = [...nonFiniteValues, -1, 0.5];
+const invalidMetadata = {
+  playbackRev: invalidRevisions,
+  queueVersion: invalidRevisions,
+};
+const invalidAnchor = {
+  canonicalDurationMs: [...nonFiniteValues, -1, 0],
+  anchorPositionMs: [...nonFiniteValues, -1, playing.canonicalDurationMs + 1],
+  anchorServerTimeMs: nonFiniteValues,
+  rate: [...nonFiniteValues, -1, 0],
+};
+const invalidStateCases = playbackStates.flatMap((state) => {
+  const fields =
+    state.status === "idle"
+      ? invalidMetadata
+      : { ...invalidMetadata, ...invalidAnchor };
+  return Object.entries(fields).flatMap(([field, values]) =>
+    values.map(
+      (value) =>
+        [
+          `${state.status} ${field}=${value}`,
+          { ...state, [field]: value },
+        ] as const
+    )
+  );
+});
+const invalidTransitionCases = clockTransitions.flatMap(([label, transition]) =>
+  invalidStateCases.map(
+    ([description, state]) =>
+      [`${label}: ${description}`, transition, state] as const
+  )
+);
+
+test.each(invalidTransitionCases)(
+  "%s throws RangeError",
+  (_label, transition, state) => {
+    expect(() => transition(state, 4000)).toThrow(RangeError);
+  }
+);
+
+test.each(clockTransitions)(
+  "%s returns only finite numeric fields from valid inputs",
+  (label, transition) => {
+    const boundaryClocks = [-Number.MAX_VALUE, -1, 0, 4000, Number.MAX_VALUE];
+    const positions = [0, 5000, playing.canonicalDurationMs];
+    const [, ...activeVariants] = playbackStates;
+    const activeStates = activeVariants.flatMap((state) =>
+      positions.flatMap((anchorPositionMs) =>
+        [Number.MIN_VALUE, 1, Number.MAX_VALUE].flatMap((rate) =>
+          boundaryClocks.map((anchorServerTimeMs) => ({
+            ...state,
+            anchorPositionMs,
+            anchorServerTimeMs,
+            rate,
+          }))
+        )
+      )
+    );
+    const states = label === "seekTo" ? activeStates : [idle, ...activeStates];
+    for (const state of states) {
+      for (const timeMs of boundaryClocks) {
+        const result = transition(state, timeMs);
+        expect(
+          Object.values(result).every(
+            (value) => typeof value !== "number" || Number.isFinite(value)
+          )
+        ).toBe(true);
+      }
+    }
+  }
+);

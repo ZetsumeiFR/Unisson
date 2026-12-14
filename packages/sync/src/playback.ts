@@ -55,11 +55,45 @@ const requireFiniteServerTime = (serverNowMs: number): void => {
   }
 };
 
+const assertValidState = (state: PlaybackState): void => {
+  const { playbackRev, queueVersion } = state;
+  if (
+    !Number.isInteger(playbackRev) ||
+    playbackRev < 0 ||
+    !Number.isInteger(queueVersion) ||
+    queueVersion < 0
+  ) {
+    throw new RangeError(
+      "Playback revision and queue version must be non-negative integers"
+    );
+  }
+
+  if (state.status === "idle") {
+    return;
+  }
+
+  const { anchorPositionMs, anchorServerTimeMs, canonicalDurationMs, rate } =
+    state;
+  if (
+    !Number.isFinite(canonicalDurationMs) ||
+    canonicalDurationMs <= 0 ||
+    !Number.isFinite(anchorPositionMs) ||
+    anchorPositionMs < 0 ||
+    anchorPositionMs > canonicalDurationMs ||
+    !Number.isFinite(anchorServerTimeMs) ||
+    !Number.isFinite(rate) ||
+    rate <= 0
+  ) {
+    throw new RangeError("Playback anchor must have valid numeric fields");
+  }
+};
+
 export const pauseAt = (
   state: PlaybackState,
   serverNowMs: number
 ): PlaybackState => {
   requireFiniteServerTime(serverNowMs);
+  assertValidState(state);
 
   if (state.status !== "playing") {
     return state;
@@ -78,13 +112,10 @@ export const resumeAt = (
   serverNowMs: number
 ): PlaybackState => {
   requireFiniteServerTime(serverNowMs);
+  assertValidState(state);
 
   if (state.status !== "paused") {
     return state;
-  }
-
-  if (!Number.isFinite(state.rate)) {
-    throw new RangeError("Playback rate must be finite to resume");
   }
 
   return { ...state, status: "playing", anchorServerTimeMs: serverNowMs };
@@ -96,12 +127,12 @@ export const seekTo = (
   serverNowMs: number
 ): PlaybackState => {
   requireFiniteServerTime(serverNowMs);
+  assertValidState(state);
 
   if (
     !Number.isFinite(positionMs) ||
     positionMs < 0 ||
     state.status === "idle" ||
-    !Number.isFinite(state.canonicalDurationMs) ||
     positionMs >= state.canonicalDurationMs
   ) {
     throw new RangeError("Seek position must be within the current item");
