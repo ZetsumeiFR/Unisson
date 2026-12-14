@@ -16,6 +16,7 @@
     "@orpc/zod": "catalog:",
     "@unisson/auth": "workspace:*",
     "@unisson/db": "workspace:*",
+    "@unisson/sync": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {
