@@ -53,6 +53,8 @@ test("refuses to truncate a database that is not a _test database", async () => 
   const seed = new Client({ connectionString: probeUrl.toString() });
   const probe = createDb({ DATABASE_URL: probeUrl.toString() });
   let created = false;
+  let primaryError: unknown;
+  let hasPrimaryError = false;
   try {
     await admin.connect();
     const { rowCount } = await admin.query(
@@ -76,14 +78,50 @@ test("refuses to truncate a database that is not a _test database", async () => 
       "SELECT count(*)::int AS n FROM guard_witness"
     );
     expect(rows[0].n).toBe(1);
-  } finally {
+  } catch (error) {
+    primaryError = error;
+    hasPrimaryError = true;
+  }
+  const cleanupErrors: unknown[] = [];
+  try {
     await probe.$client.end();
-    await seed.end().catch(() => undefined);
+  } catch (error) {
+    cleanupErrors.push(error);
+  }
+  try {
+    await seed.end();
+  } catch (error) {
+    cleanupErrors.push(error);
+  }
+  try {
     if (created) {
       await admin.query(
         `DROP DATABASE "${probeName.replaceAll('"', '""')}" WITH (FORCE)`
       );
     }
-    await admin.end();
+  } catch (error) {
+    cleanupErrors.push(error);
+  } finally {
+    try {
+      await admin.end();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+  }
+  if (cleanupErrors.length > 0) {
+    if (hasPrimaryError) {
+      throw new AggregateError(
+        [primaryError, ...cleanupErrors],
+        "Probe operation and cleanup failed",
+        { cause: primaryError }
+      );
+    }
+    if (cleanupErrors.length === 1) {
+      throw cleanupErrors[0];
+    }
+    throw new AggregateError(cleanupErrors, "Probe cleanup failed");
+  }
+  if (hasPrimaryError) {
+    throw primaryError;
   }
 });
