@@ -23,13 +23,36 @@ export const positionAt = (
     return 0;
   }
 
-  let positionMs = state.anchorPositionMs;
-  // Keep reads usable if an invalid playing state bypasses resumeAt.
-  if (state.status === "playing" && Number.isFinite(state.rate)) {
-    positionMs += (serverNowMs - state.anchorServerTimeMs) * state.rate;
+  const durationMs = state.canonicalDurationMs;
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    return 0;
   }
 
-  return Math.min(state.canonicalDurationMs, Math.max(0, positionMs));
+  const anchorMs = Number.isFinite(state.anchorPositionMs)
+    ? state.anchorPositionMs
+    : 0;
+  let positionMs = anchorMs;
+  if (
+    state.status === "playing" &&
+    Number.isFinite(state.rate) &&
+    Number.isFinite(serverNowMs) &&
+    Number.isFinite(state.anchorServerTimeMs)
+  ) {
+    const projectedMs =
+      anchorMs + (serverNowMs - state.anchorServerTimeMs) * state.rate;
+    // Finite inputs can still overflow. In that case, keep the anchor.
+    if (Number.isFinite(projectedMs)) {
+      positionMs = projectedMs;
+    }
+  }
+
+  return Math.min(durationMs, Math.max(0, positionMs));
+};
+
+const requireFiniteServerTime = (serverNowMs: number): void => {
+  if (!Number.isFinite(serverNowMs)) {
+    throw new RangeError("Server time must be finite");
+  }
 };
 
 export const pauseAt = (
@@ -39,6 +62,8 @@ export const pauseAt = (
   if (state.status !== "playing") {
     return state;
   }
+
+  requireFiniteServerTime(serverNowMs);
 
   return {
     ...state,
@@ -59,6 +84,7 @@ export const resumeAt = (
   if (!Number.isFinite(state.rate)) {
     throw new RangeError("Playback rate must be finite to resume");
   }
+  requireFiniteServerTime(serverNowMs);
 
   return { ...state, status: "playing", anchorServerTimeMs: serverNowMs };
 };
@@ -70,12 +96,14 @@ export const seekTo = (
 ): PlaybackState => {
   if (
     state.status === "idle" ||
+    !Number.isFinite(state.canonicalDurationMs) ||
     !Number.isFinite(positionMs) ||
     positionMs < 0 ||
     positionMs >= state.canonicalDurationMs
   ) {
     throw new RangeError("Seek position must be within the current item");
   }
+  requireFiniteServerTime(serverNowMs);
 
   return {
     ...state,

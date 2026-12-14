@@ -53,13 +53,13 @@ test("position en pause indépendante du rate", () => {
   expect(positionAt(paused, 10_000)).toBe(5000);
 });
 
-const nonFiniteRates = [
+const nonFiniteNumbers = [
   ["NaN", Number.NaN],
   ["positive infinity", Number.POSITIVE_INFINITY],
   ["negative infinity", Number.NEGATIVE_INFINITY],
 ] as const;
 
-test.each(nonFiniteRates)(
+test.each(nonFiniteNumbers)(
   "position falls back to the anchor when a playing state has rate %s",
   (_label, rate) => {
     const invalid = { ...playing, rate };
@@ -68,7 +68,7 @@ test.each(nonFiniteRates)(
   }
 );
 
-test.each(nonFiniteRates)("resuming rejects rate %s", (_label, rate) => {
+test.each(nonFiniteNumbers)("resuming rejects rate %s", (_label, rate) => {
   const paused = { ...playing, status: "paused", rate } as const;
 
   expect(() => resumeAt(paused, 10_000)).toThrow(RangeError);
@@ -110,3 +110,138 @@ test.each([
 test("idle has no seekable position", () => {
   expect(() => seekTo(idle, 0, 9000)).toThrow(RangeError);
 });
+
+const edgeNumbers = [
+  Number.NaN,
+  Number.NEGATIVE_INFINITY,
+  -1,
+  0,
+  1,
+  3000,
+  210_000,
+  Number.POSITIVE_INFINITY,
+] as const;
+const edgePairs = edgeNumbers.flatMap((first) =>
+  edgeNumbers.map((second) => [first, second] as const)
+);
+const durationBounds = [
+  [210_000, 210_000],
+  [1, 1],
+  [0, 0],
+  [-1, 0],
+  [Number.NaN, 0],
+  [Number.NEGATIVE_INFINITY, 0],
+  [Number.POSITIVE_INFINITY, 0],
+] as const;
+const statuses = ["playing", "paused", "idle"] as const;
+const positionBounds = statuses.flatMap((status) =>
+  durationBounds.map(
+    ([durationMs, upperBound]) =>
+      [
+        `${status} with duration ${durationMs}`,
+        status,
+        durationMs,
+        upperBound,
+      ] as const
+  )
+);
+
+test.each(positionBounds)(
+  "position is finite and bounded for %s",
+  (_label, status, canonicalDurationMs, upperBound) => {
+    for (const [serverNowMs, rate] of edgePairs) {
+      for (const [anchorPositionMs, anchorServerTimeMs] of edgePairs) {
+        const anchor = {
+          ...playing,
+          canonicalDurationMs,
+          anchorPositionMs,
+          anchorServerTimeMs,
+          rate,
+        };
+        const state: PlaybackState =
+          status === "idle" ? { ...anchor, ...idle } : { ...anchor, status };
+        const result = positionAt(state, serverNowMs);
+
+        expect(
+          Number.isFinite(result) && result >= 0 && result <= upperBound
+        ).toBe(true);
+      }
+    }
+  }
+);
+
+test.each([
+  [
+    "zero rate and infinite clock keeps anchor",
+    5000,
+    3000,
+    0,
+    Number.POSITIVE_INFINITY,
+    5000,
+  ],
+  ["NaN clock keeps anchor", 5000, 3000, 1, Number.NaN, 5000],
+  [
+    "infinite anchor time keeps anchor",
+    5000,
+    Number.POSITIVE_INFINITY,
+    1,
+    4000,
+    5000,
+  ],
+  [
+    "overflowing elapsed time keeps anchor",
+    5000,
+    -Number.MAX_VALUE,
+    0,
+    Number.MAX_VALUE,
+    5000,
+  ],
+  ["overflowing projection keeps anchor", 5000, 0, Number.MAX_VALUE, 2, 5000],
+  ["negative rate projects backwards", 5000, 3000, -1, 4000, 4000],
+  ["NaN anchor projects from zero", Number.NaN, 3000, 1, 4000, 1000],
+  [
+    "anchor beyond duration clamps to duration",
+    210_001,
+    3000,
+    0,
+    4000,
+    210_000,
+  ],
+] as const)(
+  "%s",
+  (_label, anchorPositionMs, anchorServerTimeMs, rate, serverNowMs, expected) => {
+    const state = { ...playing, anchorPositionMs, anchorServerTimeMs, rate };
+
+    expect(positionAt(state, serverNowMs)).toBe(expected);
+  }
+);
+
+const clockTransitions = [
+  ["pausing", (timeMs: number) => pauseAt(playing, timeMs)],
+  [
+    "resuming",
+    (timeMs: number) => resumeAt({ ...playing, status: "paused" }, timeMs),
+  ],
+  ["seeking", (timeMs: number) => seekTo(playing, 5000, timeMs)],
+] as const;
+const invalidClockCases = clockTransitions.flatMap(([label, transition]) =>
+  nonFiniteNumbers.map(
+    ([timeLabel, timeMs]) => [label, timeLabel, transition, timeMs] as const
+  )
+);
+
+test.each(invalidClockCases)(
+  "%s rejects a server time of %s",
+  (_label, _timeLabel, transition, timeMs) => {
+    expect(() => transition(timeMs)).toThrow(RangeError);
+  }
+);
+
+test.each(nonFiniteNumbers)(
+  "seeking rejects duration %s",
+  (_label, duration) => {
+    const state = { ...playing, canonicalDurationMs: duration };
+
+    expect(() => seekTo(state, 0, 3000)).toThrow(RangeError);
+  }
+);
