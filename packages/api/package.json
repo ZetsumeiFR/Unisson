@@ -7,7 +7,8 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "check-types": "tsc -b"
+    "check-types": "tsc -b",
+    "test": "varlock run -- bun test"
   },
   "dependencies": {
     "@orpc/client": "catalog:",
@@ -17,10 +18,15 @@
     "@unisson/auth": "workspace:*",
     "@unisson/db": "workspace:*",
     "@unisson/sync": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "pg": "^8.23.1",
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@types/bun": "catalog:",
+    "@types/pg": "^8.23.1",
     "@unisson/config": "workspace:*",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "varlock": "catalog:"
   }
 }
