@@ -7,6 +7,9 @@ export interface AuthConfig {
   BETTER_AUTH_SECRET: string;
   BETTER_AUTH_URL: string;
   CORS_ORIGIN: string;
+  SPOTIFY_CLIENT_ID?: string;
+  SPOTIFY_CLIENT_SECRET?: string;
+  SPOTIFY_ENABLED: boolean;
 }
 
 export function createAuth(
@@ -21,6 +24,41 @@ export function createAuth(
     }),
     trustedOrigins: [env.CORS_ORIGIN, ...desktopOrigins],
     emailAndPassword: { enabled: true },
+    // Spotify is a playback connection, never a login method.
+    disabledPaths: ["/sign-in/social"],
+    socialProviders:
+      env.SPOTIFY_ENABLED && env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET
+        ? {
+            spotify: {
+              clientId: env.SPOTIFY_CLIENT_ID,
+              clientSecret: env.SPOTIFY_CLIENT_SECRET,
+              disableSignUp: true,
+              disableDefaultScope: true,
+              scope: [
+                "user-read-email",
+                "user-read-private",
+                "user-modify-playback-state",
+                "user-read-playback-state",
+                "user-read-currently-playing",
+              ],
+            },
+          }
+        : {},
+    account: {
+      encryptOAuthTokens: true,
+      accountLinking: {
+        enabled: true,
+        trustedProviders: ["spotify"],
+        allowDifferentEmails: true,
+        disableImplicitLinking: true,
+      },
+    },
+    session: { expiresIn: 60 * 60 * 24 * 30 },
+    rateLimit: {
+      enabled: true,
+      storage: "database",
+      customRules: { "/sign-in/email": { window: 60, max: 5 } },
+    },
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
     advanced: {
