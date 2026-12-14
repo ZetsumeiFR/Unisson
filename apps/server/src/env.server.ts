@@ -9,20 +9,16 @@ export const assertProviderEnv = (env: typeof envModule.ENV): void => {
     !(env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET)
   ) {
     throw new Error(
-      "SPOTIFY_ENABLED=true requiert SPOTIFY_CLIENT_ID et SPOTIFY_CLIENT_SECRET",
+      "SPOTIFY_ENABLED=true requiert SPOTIFY_CLIENT_ID et SPOTIFY_CLIENT_SECRET"
     );
   }
 
   if (
     env.APPLE_MUSIC_ENABLED &&
-    !(
-      env.APPLE_TEAM_ID &&
-      env.APPLE_KEY_ID &&
-      env.APPLE_PRIVATE_KEY_BASE64
-    )
+    !(env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY_BASE64)
   ) {
     throw new Error(
-      "APPLE_MUSIC_ENABLED=true requiert APPLE_TEAM_ID, APPLE_KEY_ID et APPLE_PRIVATE_KEY_BASE64",
+      "APPLE_MUSIC_ENABLED=true requiert APPLE_TEAM_ID, APPLE_KEY_ID et APPLE_PRIVATE_KEY_BASE64"
     );
   }
 

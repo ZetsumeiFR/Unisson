@@ -20,7 +20,7 @@ const attachmentVariants = cva(
         vertical: "w-24 flex-col has-data-[slot=attachment-content]:w-30",
       },
     },
-  },
+  }
 );
 
 function Attachment({
@@ -37,11 +37,11 @@ function Attachment({
 
   return (
     <div
+      className={cn(attachmentVariants({ size, orientation }), className)}
+      data-orientation={resolvedOrientation}
+      data-size={size}
       data-slot="attachment"
       data-state={state}
-      data-size={size}
-      data-orientation={resolvedOrientation}
-      className={cn(attachmentVariants({ size, orientation }), className)}
       {...props}
     />
   );
@@ -60,7 +60,7 @@ const attachmentMediaVariants = cva(
     defaultVariants: {
       variant: "icon",
     },
-  },
+  }
 );
 
 function AttachmentMedia({
@@ -70,62 +70,74 @@ function AttachmentMedia({
 }: React.ComponentProps<"div"> & VariantProps<typeof attachmentMediaVariants>) {
   return (
     <div
+      className={cn(attachmentMediaVariants({ variant }), className)}
       data-slot="attachment-media"
       data-variant={variant}
-      className={cn(attachmentMediaVariants({ variant }), className)}
       {...props}
     />
   );
 }
 
-function AttachmentContent({ className, ...props }: React.ComponentProps<"div">) {
+function AttachmentContent({
+  className,
+  ...props
+}: React.ComponentProps<"div">) {
   return (
     <div
-      data-slot="attachment-content"
       className={cn(
         "max-w-full min-w-0 flex-1 leading-tight group-data-[orientation=vertical]/attachment:px-1",
-        className,
+        className
       )}
+      data-slot="attachment-content"
       {...props}
     />
   );
 }
 
-function AttachmentTitle({ className, ...props }: React.ComponentProps<"span">) {
+function AttachmentTitle({
+  className,
+  ...props
+}: React.ComponentProps<"span">) {
   return (
     <span
-      data-slot="attachment-title"
       className={cn(
         "block max-w-full min-w-0 truncate font-medium group-data-[state=processing]/attachment:shimmer group-data-[state=uploading]/attachment:shimmer",
-        className,
+        className
       )}
+      data-slot="attachment-title"
       {...props}
     />
   );
 }
 
-function AttachmentDescription({ className, ...props }: React.ComponentProps<"span">) {
+function AttachmentDescription({
+  className,
+  ...props
+}: React.ComponentProps<"span">) {
   return (
     <span
-      data-slot="attachment-description"
       className={cn(
         "mt-0.5 block min-w-0 truncate text-xs text-muted-foreground group-data-[state=error]/attachment:text-destructive/80",
         "max-w-full",
-        className,
+        className
       )}
+      data-slot="attachment-description"
       {...props}
     />
   );
 }
 
-function AttachmentActions({ className, ...props }: React.ComponentProps<"div">) {
+function AttachmentActions({
+  className,
+  ...props
+}: React.ComponentProps<"div">) {
   return (
     <div
-      data-slot="attachment-actions"
       className={cn(
         "relative z-20 flex shrink-0 items-center group-data-[orientation=vertical]/attachment:absolute group-data-[orientation=vertical]/attachment:top-3 group-data-[orientation=vertical]/attachment:right-3 group-data-[orientation=vertical]/attachment:gap-1",
-        className,
+        className
       )}
+      data-slot="attachment-actions"
       {...props}
     />
   );
@@ -140,11 +152,11 @@ function AttachmentAction({
 }: React.ComponentProps<typeof Button>) {
   return (
     <Button
+      className={cn(className)}
       data-slot="attachment-action"
+      size={size}
       type={type}
       variant={variant ?? "ghost"}
-      size={size}
-      className={cn(className)}
       {...props}
     />
   );
@@ -163,7 +175,7 @@ function AttachmentTrigger({
         type: render ? type : (type ?? "button"),
         className: cn("absolute inset-0 z-10 outline-none", className),
       },
-      props,
+      props
     ),
     render,
     state: {
@@ -175,11 +187,11 @@ function AttachmentTrigger({
 function AttachmentGroup({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
-      data-slot="attachment-group"
       className={cn(
         "flex min-w-0 scroll-fade-x snap-x snap-mandatory scroll-px-1 scrollbar-none gap-3 overflow-x-auto overscroll-x-contain py-1 *:data-[slot=attachment]:flex-none *:data-[slot=attachment]:snap-start",
-        className,
+        className
       )}
+      data-slot="attachment-group"
       {...props}
     />
   );
@@ -187,12 +199,12 @@ function AttachmentGroup({ className, ...props }: React.ComponentProps<"div">) {
 
 export {
   Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentDescription,
   AttachmentGroup,
   AttachmentMedia,
-  AttachmentContent,
   AttachmentTitle,
-  AttachmentDescription,
-  AttachmentActions,
-  AttachmentAction,
   AttachmentTrigger,
 };
