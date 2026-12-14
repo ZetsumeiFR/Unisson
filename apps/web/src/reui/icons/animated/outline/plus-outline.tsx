@@ -1,8 +1,9 @@
 "use client";
 
 import { cn } from "cn";
-import type { HTMLMotionProps, Variants } from "motion/react";
+import type { Variants } from "motion/react";
 import { motion, useAnimation } from "motion/react";
+import type { HTMLAttributes } from "react";
 import { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
 
 export interface PlusOutlineIconHandle {
@@ -10,7 +11,7 @@ export interface PlusOutlineIconHandle {
   stopAnimation: () => void;
 }
 
-interface PlusOutlineIconProps extends HTMLMotionProps<"div"> {}
+interface PlusOutlineIconProps extends HTMLAttributes<HTMLDivElement> {}
 
 const PATH_VARIANTS: Variants = {
   normal: {
@@ -30,16 +31,14 @@ const PATH_VARIANTS: Variants = {
 const PlusOutlineIcon = forwardRef<PlusOutlineIconHandle, PlusOutlineIconProps>(
   ({ onMouseEnter, onMouseLeave, className, ...props }, ref) => {
     const controls = useAnimation();
-    const isControlledRef = useRef<boolean>(false);
+    const isControlledRef = useRef(false);
 
     useImperativeHandle(ref, () => {
       isControlledRef.current = true;
       return {
         startAnimation: () => controls.start("animate"),
         // Each hover runs one complete cycle and returns to rest on its own.
-        stopAnimation: () => {
-          // Each hover runs one complete cycle and returns to rest on its own.
-        },
+        stopAnimation: () => {},
       };
     });
 
@@ -62,18 +61,17 @@ const PlusOutlineIcon = forwardRef<PlusOutlineIconHandle, PlusOutlineIconProps>(
           // no reset on leave; the in-flight cycle completes on its own
         }
       },
-      [onMouseLeave]
+      [controls, onMouseLeave]
     );
 
     return (
-      <motion.div
+      <div
         className={cn(className)}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         {...props}
       >
         <svg
-          aria-hidden="true"
           fill="none"
           height="100%"
           overflow="visible"
@@ -88,7 +86,7 @@ const PlusOutlineIcon = forwardRef<PlusOutlineIconHandle, PlusOutlineIconProps>(
             variants={PATH_VARIANTS}
           />
         </svg>
-      </motion.div>
+      </div>
     );
   }
 );
@@ -96,3 +94,4 @@ const PlusOutlineIcon = forwardRef<PlusOutlineIconHandle, PlusOutlineIconProps>(
 PlusOutlineIcon.displayName = "PlusOutlineIcon";
 
 export { PlusOutlineIcon };
+export default PlusOutlineIcon;

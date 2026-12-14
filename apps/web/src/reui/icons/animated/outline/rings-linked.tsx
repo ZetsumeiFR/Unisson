@@ -1,6 +1,7 @@
 import { cn } from "cn";
-import type { HTMLMotionProps, Variants } from "motion/react";
+import type { Variants } from "motion/react";
 import { motion, useAnimation } from "motion/react";
+import type { HTMLAttributes } from "react";
 import { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
 
 export interface RingsLinkedIconHandle {
@@ -8,7 +9,7 @@ export interface RingsLinkedIconHandle {
   stopAnimation: () => void;
 }
 
-interface RingsLinkedIconProps extends HTMLMotionProps<"div"> {}
+interface RingsLinkedIconProps extends HTMLAttributes<HTMLDivElement> {}
 
 const COUPLING_CLAMP_VARIANTS: Variants = {
   // coupling-clamp - barbell squeezes inward along its long axis then springs open and settles (volume-preserving scaleX/scaleY about center, ends exactly at rest)
@@ -31,7 +32,7 @@ const COUPLING_CLAMP_VARIANTS: Variants = {
 const RingsLinkedIcon = forwardRef<RingsLinkedIconHandle, RingsLinkedIconProps>(
   ({ onMouseEnter, onMouseLeave, className, ...props }, ref) => {
     const controls = useAnimation();
-    const isControlledRef = useRef<boolean>(false);
+    const isControlledRef = useRef(false);
 
     useImperativeHandle(ref, () => {
       isControlledRef.current = true;
@@ -64,7 +65,7 @@ const RingsLinkedIcon = forwardRef<RingsLinkedIconHandle, RingsLinkedIconProps>(
     );
 
     return (
-      <motion.div
+      <div
         className={cn(className)}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
@@ -86,7 +87,7 @@ const RingsLinkedIcon = forwardRef<RingsLinkedIconHandle, RingsLinkedIconProps>(
             fill="currentColor"
           />
         </motion.svg>
-      </motion.div>
+      </div>
     );
   }
 );
@@ -94,3 +95,4 @@ const RingsLinkedIcon = forwardRef<RingsLinkedIconHandle, RingsLinkedIconProps>(
 RingsLinkedIcon.displayName = "RingsLinkedIcon";
 
 export { RingsLinkedIcon };
+export default RingsLinkedIcon;

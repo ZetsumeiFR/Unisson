@@ -1,6 +1,7 @@
 import { cn } from "cn";
-import type { HTMLMotionProps, Variants } from "motion/react";
+import type { Variants } from "motion/react";
 import { motion, useAnimation } from "motion/react";
+import type { HTMLAttributes } from "react";
 import { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
 
 export interface CirclePlayIconHandle {
@@ -8,7 +9,7 @@ export interface CirclePlayIconHandle {
   stopAnimation: () => void;
 }
 
-interface CirclePlayIconProps extends HTMLMotionProps<"div"> {}
+interface CirclePlayIconProps extends HTMLAttributes<HTMLDivElement> {}
 
 const PRESS_VARIANTS: Variants = {
   // Tactile press: the disc compresses inward (the click), springs back past
@@ -31,7 +32,7 @@ const PRESS_VARIANTS: Variants = {
 const CirclePlayIcon = forwardRef<CirclePlayIconHandle, CirclePlayIconProps>(
   ({ onMouseEnter, onMouseLeave, className, ...props }, ref) => {
     const controls = useAnimation();
-    const isControlledRef = useRef<boolean>(false);
+    const isControlledRef = useRef(false);
 
     useImperativeHandle(ref, () => {
       isControlledRef.current = true;
@@ -64,7 +65,7 @@ const CirclePlayIcon = forwardRef<CirclePlayIconHandle, CirclePlayIconProps>(
     );
 
     return (
-      <motion.div
+      <div
         className={cn(className)}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
@@ -86,7 +87,7 @@ const CirclePlayIcon = forwardRef<CirclePlayIconHandle, CirclePlayIconProps>(
             fill="currentColor"
           />
         </motion.svg>
-      </motion.div>
+      </div>
     );
   }
 );
@@ -94,3 +95,4 @@ const CirclePlayIcon = forwardRef<CirclePlayIconHandle, CirclePlayIconProps>(
 CirclePlayIcon.displayName = "CirclePlayIcon";
 
 export { CirclePlayIcon };
+export default CirclePlayIcon;
