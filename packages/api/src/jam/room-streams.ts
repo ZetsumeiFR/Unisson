@@ -1,4 +1,4 @@
-import { AsyncIteratorClass, EventPublisher } from "@orpc/server";
+import { AsyncIteratorClass, EventPublisher, ORPCError } from "@orpc/server";
 import type { Database } from "@unisson/db";
 import type { Member, ServerEvent } from "@unisson/sync/protocol";
 import { MemberQueue, PROTOCOL_VERSION } from "@unisson/sync/protocol";
@@ -7,6 +7,7 @@ import { listQueue } from "./queue-store";
 type Commit = Extract<ServerEvent, { type: "commit" }>;
 interface Subscriber {
   close: () => Promise<void>;
+  displaced: boolean;
   id: string;
   memberId: string;
   sessionId: string;
@@ -49,22 +50,97 @@ const view = async (db: Database, jamId: string, userId: string) => {
 const clientAdapter = (member: Member) =>
   member.provider === "apple_music" || member.provider === "youtube_music";
 
-export const createStreams = (db: Database, jamId: string) => {
-  const publisher = new EventPublisher<Record<string, ServerEvent>>();
-  const subscribers = new Set<Subscriber>();
-  const leases = new Map<string, Subscriber>();
-
-  const publish = async (event: Commit, opening?: string) => {
-    const old = opening && leases.get(opening);
-    if (old) {
-      publisher.publish(old.id, {
+// Control state is independent of the bounded, sequenced commit FIFO.
+// Check at delivery time so buffered bindings cannot restart a displaced tab.
+const deliver = async function* (
+  events: AsyncIterable<Commit>,
+  subscriber: Subscriber,
+  signal: AbortSignal
+): AsyncGenerator<ServerEvent> {
+  let notified = false;
+  for await (const event of events) {
+    if (subscriber.displaced && !notified) {
+      notified = true;
+      yield {
         type: "error",
-        jamId,
+        jamId: event.jamId,
         code: "LEASE_LOST",
         message: "LEASE_LOST",
-      });
-      leases.delete(old.memberId);
+      };
     }
+    if (signal.aborted) {
+      return;
+    }
+    yield subscriber.displaced ? { ...event, binding: null } : event;
+  }
+};
+
+export const createStreams = (db: Database, jamId: string) => {
+  const publisher = new EventPublisher<Record<string, Commit>>();
+  const subscribers = new Set<Subscriber>();
+  const leases = new Map<string, Subscriber>();
+  const displacedSessions = new Map<string, Set<string>>();
+
+  const displace = (subscriber: Subscriber) => {
+    const { memberId, sessionId } = subscriber;
+    subscriber.displaced = true;
+    const sessions = displacedSessions.get(memberId) ?? new Set<string>();
+    sessions.add(sessionId);
+    displacedSessions.set(memberId, sessions);
+  };
+
+  // Set iteration is subscription order. Only a new stream can reclaim a
+  // lost lease; closing the winner never silently restarts another player.
+  const reconcile = (event: Commit, opening?: string) => {
+    const clients = new Set(
+      event.upsertMembers.filter(clientAdapter).map((m) => m.id)
+    );
+    leases.clear();
+    for (const id of event.removeMemberIds) {
+      displacedSessions.delete(id);
+    }
+    for (const subscriber of subscribers) {
+      const { memberId, displaced } = subscriber;
+      if (displaced || !clients.has(memberId)) {
+        continue;
+      }
+      if (opening === memberId) {
+        displace(subscriber);
+        continue;
+      }
+      const prior = leases.get(memberId);
+      if (prior) {
+        displace(prior);
+      }
+      leases.set(memberId, subscriber);
+    }
+  };
+
+  const authorize = (memberId: string, sessionId: string, leaseId?: string) => {
+    const owner = leases.get(memberId);
+    if (owner && owner.sessionId !== sessionId) {
+      throw new ORPCError("FORBIDDEN");
+    }
+    // A session alone cannot distinguish the active tab from an old one.
+    if (!(leaseId || displacedSessions.get(memberId)?.has(sessionId))) {
+      return;
+    }
+    const stream =
+      owner ??
+      Array.from(subscribers).find(
+        (s) =>
+          s.memberId === memberId &&
+          s.sessionId === sessionId &&
+          s.id === leaseId &&
+          !s.displaced
+      );
+    if (!stream || stream.id !== leaseId) {
+      throw new ORPCError("FORBIDDEN");
+    }
+  };
+
+  const publish = async (event: Commit, opening?: string) => {
+    reconcile(event, opening);
     const views = new Map<string, ReturnType<typeof view>>();
     await Promise.all(
       Array.from(subscribers, async (subscriber) => {
@@ -111,6 +187,7 @@ export const createStreams = (db: Database, jamId: string) => {
     };
     const subscriber: Subscriber = {
       id,
+      displaced: false,
       userId,
       memberId,
       sessionId,
@@ -140,6 +217,7 @@ export const createStreams = (db: Database, jamId: string) => {
         }
         yield {
           type: "snapshot",
+          leaseId: id,
           protocolVersion: PROTOCOL_VERSION,
           jamId,
           epoch: event.epoch,
@@ -149,8 +227,9 @@ export const createStreams = (db: Database, jamId: string) => {
           hostMemberId: event.hostMemberId,
           members: event.upsertMembers,
           ...initial,
+          binding: subscriber.displaced ? null : initial.binding,
         };
-        yield* events;
+        yield* deliver(events, subscriber, controller.signal);
       } catch (error) {
         if (!controller.signal.aborted) {
           throw error;
@@ -165,7 +244,7 @@ export const createStreams = (db: Database, jamId: string) => {
   return {
     open,
     publish,
-    lease: (memberId: string) => leases.get(memberId)?.sessionId,
+    authorize,
     closeAll: () => {
       for (const subscriber of subscribers) {
         subscriber

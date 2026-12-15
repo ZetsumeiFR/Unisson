@@ -57,7 +57,11 @@ export const jamRouter = {
   command: protectedProcedure
     .input(TransportCommand)
     .handler(({ context, input }) =>
-      context.runtime.command(context.session.user.id, input)
+      context.runtime.command(
+        context.session.user.id,
+        context.session.session.id,
+        input
+      )
     ),
   report: protectedProcedure
     .input(SyncReport)

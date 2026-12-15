@@ -2,6 +2,7 @@ import { ORPCError } from "@orpc/server";
 import type { Database } from "@unisson/db";
 import type { RoomState } from "@unisson/sync/authority";
 import { commit, fastForward, reduce } from "@unisson/sync/authority";
+import { projectFollow } from "@unisson/sync/follower";
 import type {
   Member,
   SyncReport,
@@ -182,9 +183,14 @@ export const createJamRuntime = <Handle>({
     return { room, member: current };
   };
 
-  const command = (userId: string, input: TransportCommand) =>
+  const command = (
+    userId: string,
+    sessionId: string,
+    input: TransportCommand
+  ) =>
     run(input.jamId, async () => {
       const { room, member } = await memberRoom(input.jamId, userId);
+      room.streams.authorize(member.id, sessionId, input.leaseId);
       const request =
         input.op === "seek"
           ? { ...input, positionMs: Math.floor(input.positionMs) }
@@ -310,19 +316,24 @@ export const createJamRuntime = <Handle>({
   ) =>
     run(jamId, async () => {
       const { room, member } = await memberRoom(jamId, userId);
-      const lease = room.streams.lease(member.id);
-      if (report && lease && lease !== report.sessionId) {
-        throw new ORPCError("FORBIDDEN");
+      if (report) {
+        room.streams.authorize(
+          member.id,
+          report.sessionId,
+          report.input.leaseId
+        );
       }
-      if (report ? member.follow !== "on" : member.follow !== "diverged") {
+      const decision = projectFollow(
+        member.follow,
+        report?.input ?? { rejoin: true }
+      );
+      if (!decision) {
         return;
       }
-      const sync = report?.input.sync ?? "syncing";
       const updated: typeof member = {
         ...member,
-        sync,
+        ...decision,
         syncReason: null,
-        follow: sync === "diverged" ? "diverged" : "on",
       };
       const members = room.state.members.map((m) =>
         m === member ? updated : m

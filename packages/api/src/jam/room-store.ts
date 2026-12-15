@@ -86,7 +86,11 @@ export const loadRoom = async (
       ...person,
       sync: person.follow === "diverged" ? "diverged" : "inactive",
       syncReason: null,
-      activeUntilMs: now,
+      // Only boot starts a grace period. A roster insertion has no presence,
+      // and changing provider can end but never extend a Spotify observation.
+      activeUntilMs: previous
+        ? Math.min(prior?.activeUntilMs ?? Number.NEGATIVE_INFINITY, now)
+        : now,
       openStreams: prior?.openStreams ?? 0,
     };
   });

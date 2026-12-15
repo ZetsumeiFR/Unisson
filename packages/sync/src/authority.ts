@@ -1,4 +1,5 @@
 // allow: SIZE_OK — single room state machine, including boot and delayed timer transitions.
+import { projectFollow } from "./follower";
 import type { PlaybackState } from "./playback";
 import { pauseAt, resumeAt, seekTo } from "./playback";
 import type { Member, ServerEvent, TransportCommand } from "./protocol";
@@ -90,16 +91,16 @@ const presence = (
   if (!member) {
     return room;
   }
-  const { openStreams, serverObservedAtMs, sync = member.sync } = change;
+  const { openStreams, serverObservedAtMs } = change;
+  const { follow, sync } = change.sync
+    ? (projectFollow(member.follow, { sync: change.sync }) ?? member)
+    : member;
   let { activeUntilMs } = member;
   if (member.openStreams > 0 && openStreams === 0) {
     activeUntilMs = Math.max(now, activeUntilMs);
   }
   if (member.provider === "spotify") {
-    if (
-      member.follow === "diverged" ||
-      ["blocked", "needsDevice", "diverged"].includes(sync)
-    ) {
+    if (follow !== "on" || ["blocked", "needsDevice"].includes(sync)) {
       activeUntilMs = Math.min(now, activeUntilMs);
     } else if (
       serverObservedAtMs !== undefined &&
@@ -112,7 +113,7 @@ const presence = (
       );
     }
   }
-  const updated = { ...member, openStreams, activeUntilMs, sync };
+  const updated = { ...member, openStreams, activeUntilMs, sync, follow };
   const hostMemberId =
     room.hostMemberId ?? (activeUntil(updated) > now ? updated.id : null);
   return {
