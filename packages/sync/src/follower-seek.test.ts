@@ -51,11 +51,11 @@ test.each(["without", "with"])(
     await cadence(rig, target, 212_000, 402_000);
     expect(await rig.observe(413_000)).toMatchObject({
       phase: "playing",
-      positionMs: 207_375,
+      positionMs: 207_000,
       track: song,
     });
     expect(revision.actions).toEqual([
-      { type: "play", ref: song, positionMs: 5875 },
+      { type: "play", ref: song, positionMs: 5500 },
     ]);
     expect(rig.provider.commands).toHaveLength(2);
   }
@@ -95,7 +95,7 @@ test("all rewind destinations physically resume with or without a tail tick", as
     if (
       heard?.track !== song ||
       heard.phase !== "playing" ||
-      heard.positionMs !== 207_000 + 875 - delay
+      heard.positionMs !== 207_000 + (500 - delay) * 0.75
     ) {
       throw new Error(
         `Rewind ${JSON.stringify({ at, position, delay, tick, heard })}`
@@ -169,17 +169,17 @@ test.each(["seek", "no seek"] as const)(
     expect(result.heard).toMatchObject({
       phase: "playing",
       track: incoming,
-      positionMs: 20_125,
+      positionMs: 20_000,
     });
     expect(result.boundary.actions).toEqual([
-      { type: "play", ref: incoming, positionMs: 725 },
+      { type: "play", ref: incoming, positionMs: 600 },
     ]);
     expect(result.later.actions).toEqual([]);
     expect(result.commands).toHaveLength(2);
   }
 );
 
-test("a never-launched item's tail cannot make manual playback into autoplay", async () => {
+test("a gap pick after our end is taken back once after an unlaunched item", async () => {
   const rig = player();
   const host = hostTimeline();
   rig.step(first, 0);
@@ -188,8 +188,11 @@ test("a never-launched item's tail cannot make manual playback into autoplay", a
   if (!previous) {
     throw new Error("Missing outgoing observation");
   }
-  rig.step(first, 212_600, { ...previous, phase: "unknown", isPlaying: false });
-  const withheld = rig.step(host.advance(213_000), 213_000);
+  const withheld = rig.step(host.advance(213_000), 213_000, {
+    ...previous,
+    phase: "unknown",
+    isPlaying: false,
+  });
   expect(withheld.actions).toEqual([]);
   rig.step(host.revise(213_000, 211_500), 213_000);
   const tail = host.revise(213_000, 210_500);
@@ -197,8 +200,15 @@ test("a never-launched item's tail cannot make manual playback into autoplay", a
   rig.switchTo(213_200, chosen, 0);
   await rig.poll(tail, 213_400);
   const boundary = await rig.poll(host.advance(215_500), 215_500);
-  expect([boundary.sync, boundary.actions]).toEqual(["diverged", []]);
-  expect(rig.provider.commands).toHaveLength(1);
+  expect([boundary.sync, boundary.actions]).toEqual([
+    "settling",
+    [{ type: "play", ref: host.target().binding, positionMs: 600 }],
+  ]);
+  expect(rig.provider.commands).toHaveLength(2);
+  expect(await rig.observe(217_000)).toMatchObject({
+    track: host.target().binding,
+    phase: "playing",
+  });
 });
 
 test.each(["simultaneous", "null", "unknown", "cold", "manual"] as const)(
@@ -239,18 +249,13 @@ test.each(["simultaneous", "null", "unknown", "cold", "manual"] as const)(
     await rig.poll(target, 212_500);
     const after = await rig.poll(target, 213_500);
     const heard = await rig.observe(214_000);
-    if (mode === "manual") {
-      expect(after.sync).toBe("diverged");
-      expect(heard).toMatchObject({ track: chosen, positionMs: 2300 });
-      expect(rig.provider.commands).toHaveLength(1);
-    } else {
-      expect(heard).toMatchObject({
-        track: song,
-        phase: "playing",
-        positionMs: 7625,
-      });
-      expect(rig.provider.commands).toHaveLength(2);
-    }
+    expect(after.actions).toEqual([]);
+    expect(heard).toMatchObject({
+      track: song,
+      phase: "playing",
+      positionMs: 7500,
+    });
+    expect(rig.provider.commands).toHaveLength(2);
   }
 );
 
@@ -264,13 +269,12 @@ test.each(["seek", "no seek", "null poll", "manual"] as const)(
         offset,
         cycles
       );
-      const manual = mode === "manual";
       if (
-        heard?.track !== (manual ? chosen : incoming) ||
+        heard?.track !== incoming ||
         heard.phase !== "playing" ||
-        heard.positionMs !== (manual ? 20_300 : 20_125) ||
-        commands.length !== (manual ? 1 : 2) ||
-        (later.sync === "diverged") !== manual
+        heard.positionMs !== 20_000 ||
+        commands.length !== 2 ||
+        later.sync !== (mode === "null poll" ? "settling" : "syncing")
       ) {
         throw new Error(
           `Tail handoff ${JSON.stringify({ mode, position, offset, cycles, heard, commands })}`

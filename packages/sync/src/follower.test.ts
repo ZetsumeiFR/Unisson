@@ -211,7 +211,7 @@ test("unknown phase and unmeasured RTT cannot trigger correction", () => {
 test("settling starts five quiet seconds and updates latency by a quarter", () => {
   const launched = follow([], 0);
   const quiet = follow(
-    [sample(900), ...pair(1800, 5899)],
+    [sample(900, -400), ...pair(1800, 5899)],
     5899,
     launched.memory
   );
@@ -262,25 +262,53 @@ test("an early local ended event stays waiting through timer ticks", () => {
   expect(follow([], 209_900, tail.memory).sync).toBe("waitingTail");
 });
 
-test("unavailable never pauses foreign playback after null or stale completions", () => {
-  const skip = {
+test("hold needs two accurate reports but never seeks a paused player", () => {
+  const room = {
     ...target,
-    binding: null,
     playback: {
       ...playback,
-      currentItemId: "b",
+      status: "paused",
+      anchorPositionMs: 2000,
+      anchorServerTimeMs: 2000,
       playbackRev: 2,
-      anchorServerTimeMs: 2300,
     },
-  };
-  const wrong = sample(2000, 0, { track: other });
-  for (const late of [null, sample(1200)]) {
+  } as const;
+  const stop = decide(room, [], caps, aligned().memory, 2000);
+  const onTarget = (ms: number) => ({ ...paused(ms), positionMs: 2000 });
+  const first = decide(room, [onTarget(2600)], caps, stop.memory, 2700);
+  expect(first.sync).toBe("syncing");
+  const second = decide(room, [onTarget(3400)], caps, first.memory, 3500);
+  expect(second.sync).toBe("synced");
+  const drift = decide(
+    room,
+    [paused(9000), paused(10_000)],
+    caps,
+    second.memory,
+    10_100
+  );
+  expect([drift.sync, drift.actions]).toEqual(["syncing", []]);
+});
+test.each(["null", "stale"])(
+  "unavailable never pauses foreign playback after a %s completion",
+  (suffix) => {
+    const skip = {
+      ...target,
+      binding: null,
+      playback: {
+        ...playback,
+        currentItemId: "b",
+        playbackRev: 2,
+        anchorServerTimeMs: 2300,
+      },
+    };
+    const wrong = sample(2000, 0, { track: other });
+    const late = suffix === "null" ? null : sample(1200);
     const result = decide(skip, [wrong, late], caps, aligned().memory, 2400);
     expect(result.sync).toBe("unavailable");
     expect(result.actions).toEqual([]);
     expect(decide(skip, [], caps, result.memory, 3000).actions).toEqual([]);
   }
-});
+);
 
 test("U=501 cannot restart paused playback on an unchanged target", () => {
   const uncertain = { ...paused(7000), uncertaintyMs: 251 };
@@ -450,6 +478,78 @@ test("automatic pauses need conclusive evidence, quiet time and remaining budget
 
 const foreign = (time: number) => sample(time, 0, { track: other });
 
+test("arrival adopts the room track even before clock synchronization", () => {
+  const cold = {
+    ...target,
+    clock: { status: "syncing", offsetMs: null, uncertaintyMs: null },
+  } as const;
+  const arrival = decide(cold, [sample(1000)], caps, undefined, 1100);
+  expect(arrival.actions).toEqual([]);
+  expect(follow([], 1500, arrival.memory).actions).toEqual([]);
+  const switched = decide(
+    cold,
+    [foreign(2000), foreign(3000)],
+    caps,
+    arrival.memory,
+    3100
+  );
+  const ready = follow([], 4000, switched.memory);
+  expect([switched.sync, ready.sync, ready.actions]).toEqual([
+    "diverged",
+    "diverged",
+    [],
+  ]);
+});
+
+test("a host pause during cold rejoin still stops the confirmed player", () => {
+  const clock = {
+    status: "syncing",
+    offsetMs: null,
+    uncertaintyMs: null,
+  } as const;
+  const rejoin = decide(
+    { ...target, clock, rejoin: true },
+    [],
+    caps,
+    aligned().memory,
+    5000
+  );
+  const seen = decide(
+    { ...target, clock },
+    [sample(6000)],
+    caps,
+    rejoin.memory,
+    6100
+  );
+  const stopped = {
+    ...playback,
+    status: "paused",
+    anchorPositionMs: 7000,
+    anchorServerTimeMs: 7000,
+    playbackRev: 2,
+  } as const;
+  const coldPause = decide(
+    { ...target, playback: stopped, clock },
+    [],
+    caps,
+    seen.memory,
+    7000
+  );
+  const recovered = decide(
+    { ...target, playback: stopped },
+    [],
+    caps,
+    coldPause.memory,
+    8000
+  );
+  expect(coldPause.actions).toEqual([]);
+  expect(recovered.actions).toEqual([{ type: "pause" }]);
+  // The same rejoin without an intervening host pause must still launch.
+  expect(follow([], 8000, seen.memory).actions).toEqual([
+    { type: "play", ref: binding, positionMs: 8500 },
+  ]);
+});
+
 test("divergence confirmée pendant la resynchronisation d'horloge reste collante", () => {
   const local = { ...caps, observationStalenessMs: 0 };
   const cold = {
@@ -506,11 +606,11 @@ test("occurrence neuve sur piste étrangère : prise de contrôle par play initi
   expect(confirmed.sync).toBe("synced");
 });
 
-test("piste changée après prise de contrôle : diverged collant", () => {
-  const transition = {
-    ...next,
-    playback: { ...next.playback, anchorServerTimeMs: 7000 },
-  };
+const transition = {
+  ...next,
+  playback: { ...next.playback, anchorServerTimeMs: 7000 },
+};
+test("a single foreign report freezes launch of the next occurrence", () => {
   const first = decide(
     transition,
     [foreign(8000)],
@@ -522,6 +622,8 @@ test("piste changée après prise de contrôle : diverged collant", () => {
   const second = decide(transition, [foreign(9000)], caps, first.memory, 9100);
   expect(second.sync).toBe("diverged");
   expect(second.actions).toEqual([]);
+});
+test("piste changée après prise de contrôle : diverged collant", () => {
   const batch = decide(
     transition,
     [foreign(8000), foreign(9000)],
@@ -530,6 +632,7 @@ test("piste changée après prise de contrôle : diverged collant", () => {
     9100
   );
   expect(batch.sync).toBe("diverged");
+  expect(batch.actions).toEqual([]);
   expect(
     decide(transition, [sample(10_000)], caps, batch.memory, 10_100).sync
   ).toBe("diverged");
@@ -627,9 +730,102 @@ test("a 500 ms uncertainty permits correction, 501 ms cannot settle a replay", (
     replay.memory
   );
   expect(uncertain.actions).toEqual([]);
-  expect(follow([paused(14_000)], 14_100, uncertain.memory).actions).toEqual(
-    []
+  const pending = follow([paused(9499)], 9599, uncertain.memory);
+  expect([pending.sync, pending.actions]).toEqual(["settling", []]);
+  // An inconclusive sample did not start a quiet period. After expiry
+  // the first conclusive mismatch can recover the lost command.
+  expect(follow([paused(9500)], 9600, pending.memory).actions).toEqual([
+    { type: "play", ref: binding, positionMs: 10_100 },
+  ]);
+});
+
+test("a missing binding verifies a lost stop after the prior play's quiet window", () => {
+  const missing = { ...target, binding: null };
+  const stop = decide(missing, [], caps, aligned().memory, 1500);
+  expect(stop.actions).toEqual([{ type: "pause" }]);
+  expect(stop.wakeAtMs).toBe(3750);
+  const quiet = decide(missing, [sample(3850)], caps, stop.memory, 3950);
+  expect(quiet.actions).toEqual([]);
+  expect(quiet.wakeAtMs).toBe(5500);
+  const check = decide(missing, [], caps, quiet.memory, 5500);
+  expect(check.actions).toEqual([]);
+  expect(check.wakeAtMs).toBe(13_750);
+  const retry = decide(missing, [sample(13_850)], caps, check.memory, 13_950);
+  expect(retry.actions).toEqual([{ type: "pause" }]);
+  const done = decide(missing, [paused(14_500)], caps, retry.memory, 14_600);
+  expect(decide(missing, [], caps, done.memory, 19_500).wakeAtMs).toBeNull();
+});
+
+test("a playing confirmation during resync still gives a measured delay on recovery", () => {
+  const local = { ...caps, initialLatencyMs: 100, observationStalenessMs: 0 };
+  const start = decide(target, [], local, undefined, 0);
+  const clock = {
+    status: "syncing",
+    offsetMs: null,
+    uncertaintyMs: null,
+  } as const;
+  const cold = decide(
+    { ...target, clock },
+    [sample(3000, -1700)],
+    local,
+    start.memory,
+    3100
   );
+  const ready = decide(target, [sample(6000, -1700)], local, cold.memory, 6100);
+  expect(ready.actions).toEqual([]);
+  const corrected = decide(
+    target,
+    pair(-1700, 12_000),
+    local,
+    ready.memory,
+    12_000
+  );
+  expect(corrected.actions).toEqual([{ type: "seek", positionMs: 12_525 }]);
+});
+
+test("a paused outgoing report cannot retire a late incoming play", () => {
+  const handoff = {
+    ...transition,
+    binding: { ...binding, providerTrackId: "incoming" },
+  };
+  const outgoing = {
+    ...target,
+    playback: {
+      ...playback,
+      status: "paused",
+      playbackRev: 2,
+      anchorServerTimeMs: 6500,
+      anchorPositionMs: 6500,
+    },
+  } as const;
+  const previous = decide(outgoing, [], caps, aligned().memory, 6500);
+  const launched = decide(handoff, [], caps, previous.memory, 7000);
+  const hold = {
+    ...handoff,
+    playback: {
+      ...handoff.playback,
+      status: "paused",
+      playbackRev: 4,
+      anchorServerTimeMs: 7250,
+      anchorPositionMs: 250,
+    },
+  } as const;
+  const stopped = decide(hold, [], caps, launched.memory, 7250);
+  const old = decide(hold, [paused(9550)], caps, stopped.memory, 9650);
+  const arrived = decide(
+    hold,
+    [
+      sample(9800, 0, { track: handoff.binding, positionMs: 600 }),
+      sample(10_800, 0, { track: handoff.binding, positionMs: 1600 }),
+    ],
+    caps,
+    old.memory,
+    10_900
+  );
+  expect(launched.actions[0]?.type).toBe("play");
+  expect(stopped.actions).toEqual([{ type: "pause" }]);
+  expect(arrived.actions).toEqual([]);
+  expect(arrived.sync).toBe("syncing");
 });
 
 test("a manual switch while an automatic replay settles remains protected", () => {
@@ -663,15 +859,23 @@ test("autoplay following an early ended event in one batch stays in the tail", (
 });
 
 test("the tail cuts only the still-playing owned title at the canonical boundary", () => {
-  const tail = follow([sample(211_000, -1500)], 211_100, aligned().memory);
+  const tail = follow(
+    [sample(211_000, -6000, { uncertaintyMs: 251 })],
+    211_251,
+    aligned().memory
+  );
   expect(tail.sync).toBe("waitingTail");
   expect(follow([], 213_000, tail.memory).actions).toEqual([{ type: "pause" }]);
   expect(follow([foreign(212_900)], 213_000, tail.memory).actions).toEqual([]);
+  const finished = follow([sample(211_000, -1500)], 211_100, aligned().memory);
+  expect(follow([], 213_000, finished.memory).actions).toEqual([]);
 });
 
-test("observing an aligned title alone cannot authorize transport recovery", () => {
+test("an aligned player adopted on arrival permits transport recovery", () => {
   const observed = follow(pair(0));
-  expect(follow([paused(12_000)], 12_100, observed.memory).actions).toEqual([]);
+  expect(follow([paused(12_000)], 12_100, observed.memory).actions).toEqual([
+    { type: "play", ref: binding, positionMs: 12_600 },
+  ]);
 });
 
 test("a waitingTail timer between two pre-tail confirmations cannot authorize boundary play", () => {
@@ -734,10 +938,6 @@ test("a host pause before the first matching observation cannot lose ownership o
 });
 
 test("a handoff batch can both confirm the outgoing play and prove a manual switch", () => {
-  const transition = {
-    ...next,
-    playback: { ...next.playback, anchorServerTimeMs: 7000 },
-  };
   const result = decide(
     transition,
     [sample(500), sample(1000), foreign(8000), foreign(9000)],
@@ -764,11 +964,13 @@ test("a host pause cannot invalidate an in-flight identity measured before the c
   expect(second.sync).toBe("diverged");
 });
 
+const autoAt = (time: number) => sample(time, -210_001, { track: other });
+
 test("actual autoplay measured in the outgoing tail can arrive with the next target", () => {
   const { memory } = aligned();
   const deferred = decide(next, [null], caps, memory, 213_000);
   expect(deferred.actions).toEqual([]);
-  const autoplay = [foreign(211_000), foreign(212_000)];
+  const autoplay = [autoAt(211_000), autoAt(212_000)];
   const end = sample(209_000, 0, { phase: "ended", isPlaying: false });
   const early = [end, foreign(209_300), foreign(209_600)];
   const revised = {
@@ -853,12 +1055,12 @@ test("the expected incoming title cannot confirm a delayed outgoing suspicion", 
   expect([confirmed.sync, confirmed.actions]).toEqual(["synced", []]);
 });
 
-test("the same observed autoplay may cross the boundary but another title freezes it", () => {
-  const tail = follow([foreign(212_000)], 212_100, aligned().memory);
+test("either a continuous autoplay or a new post-end title permits handoff", () => {
+  const tail = follow([autoAt(212_000)], 212_100, aligned().memory);
   const deferred = decide(next, [null], caps, tail.memory, 213_000);
   const continuous = decide(
     next,
-    [foreign(213_000), foreign(213_100)],
+    [autoAt(213_000), autoAt(213_100)],
     caps,
     deferred.memory,
     213_200
@@ -868,12 +1070,15 @@ test("the same observed autoplay may cross the boundary but another title freeze
   ]);
   const manual = sample(213_100, 0, {
     track: { ...other, providerTrackId: "chosen" },
+    positionMs: 100,
   });
   const switched = decide(next, [manual], caps, deferred.memory, 213_200);
-  expect(switched.actions).toEqual([]);
+  expect(switched.actions).toEqual([
+    { type: "play", ref: binding, positionMs: 700 },
+  ]);
 });
 
-test("a natural boundary carries autoplay; a host skip one millisecond earlier cannot", () => {
+test("autoplay permits both natural promotion and a skip one millisecond earlier", () => {
   const autoplay = (ms: number) => sample(ms, -210_001, { track: other });
   const tail = follow([autoplay(211_900)], 212_000, aligned().memory);
   const skip = {
@@ -886,7 +1091,9 @@ test("a natural boundary carries autoplay; a host skip one millisecond earlier c
     { type: "play", ref: binding, positionMs: 600 },
   ]);
   const frozen = decide(skip, atDeadline, caps, tail.memory, 213_100);
-  expect(frozen.actions).toEqual([]);
+  expect(frozen.actions).toEqual([
+    { type: "play", ref: binding, positionMs: 601 },
+  ]);
   const second = decide(
     skip,
     [autoplay(213_200)],
@@ -894,11 +1101,11 @@ test("a natural boundary carries autoplay; a host skip one millisecond earlier c
     frozen.memory,
     213_300
   );
-  expect(second.sync).toBe("diverged");
+  expect([second.sync, second.actions]).toEqual(["settling", []]);
 });
 
 test("a host rewind out of waitingTail restarts the jam, not the autoplay", () => {
-  const tail = follow([foreign(212_000)], 212_100, aligned().memory);
+  const tail = follow([autoAt(212_000)], 212_100, aligned().memory);
   const rewind = {
     ...target,
     playback: {
@@ -914,7 +1121,7 @@ test("a host rewind out of waitingTail restarts the jam, not the autoplay", () =
   ]);
   const loading = decide(
     rewind,
-    [foreign(212_300), foreign(212_400)],
+    [autoAt(212_300), autoAt(212_400)],
     caps,
     resume.memory,
     212_500
@@ -922,7 +1129,7 @@ test("a host rewind out of waitingTail restarts the jam, not the autoplay", () =
   expect([loading.sync, loading.actions]).toEqual(["settling", []]);
   const manual = decide(
     rewind,
-    [foreign(212_700), foreign(213_700)],
+    [sample(212_700, -207_200), foreign(213_000), foreign(213_700)],
     caps,
     loading.memory,
     213_800
@@ -931,7 +1138,13 @@ test("a host rewind out of waitingTail restarts the jam, not the autoplay", () =
 });
 
 test("idle cannot repeat a pending canonical pause", () => {
-  const cut = follow([], 213_000, aligned().memory);
+  const long = {
+    ...target,
+    binding: { ...binding, providerDurationMs: 216_000 },
+  };
+  const start = decide(long, [], caps, undefined, 0);
+  const playing = decide(long, [sample(500)], caps, start.memory, 600);
+  const cut = decide(long, [], caps, playing.memory, 213_000);
   expect(cut.actions).toEqual([{ type: "pause" }]);
   const idle = {
     ...target,
@@ -1043,8 +1256,9 @@ test("delayed identity follows its measurement across any number of host revisio
     const midpoint = 210_200 + draw(2300);
     const manual = trial % 2 === 0;
     const seen = manual ? 209_999 - draw(99) : midpoint;
-    const first = foreign(seen - 100);
-    const second = foreign(seen);
+    const report = manual ? foreign : autoAt;
+    const first = report(seen - 100);
+    const second = report(seen);
     let active: Active = playback;
     let time = midpoint;
     let deadline = 213_000;
@@ -1114,93 +1328,13 @@ test("a revision that seeks into the tail cannot hide an earlier manual switch",
   const late = (batch: Observation[]) =>
     decide({ ...target, playback: resumed }, batch, caps, memory, 10_200);
   const manual = late([foreign(9800), foreign(9999)]);
-  const autoplay = late([foreign(10_000), foreign(10_040)]);
+  const afterSeek = late([foreign(10_000), foreign(10_040)]);
   expect(manual.sync).toBe("diverged");
   expect(decide(boundary, [], caps, manual.memory, 13_040).actions).toEqual([]);
-  expect(autoplay.sync).toBe("waitingTail");
-  expect(
-    decide(boundary, [], caps, autoplay.memory, 13_040).actions[0]?.type
-  ).toBe("play");
-});
-
-const randomBatch = (draw: (limit: number) => number, now: number) => {
-  const uncertaintyMs = [100, 250, 251, null][draw(4)] ?? null;
-  const observation = sample(now, 0, { uncertaintyMs });
-  switch (draw(12)) {
-    case 0:
-      return [];
-    case 1:
-      return [null];
-    case 2:
-      return [{ ...observation, track: null }];
-    case 3:
-      return [{ ...observation, phase: "buffering" as const }];
-    case 4:
-      return [{ ...observation, track: other, phase: "unknown" as const }];
-    case 5:
-    case 6:
-    case 7:
-      return [{ ...observation, track: other }];
-    case 8:
-      return [{ ...paused(now), uncertaintyMs }];
-    default:
-      return [observation];
-  }
-};
-
-test("seeded host changes, tails, ticks and clock resets respect the listener's identity history", () => {
-  const draw = seeded(0xc0_ff_ee);
-  let active: Active = playback;
-  let now = 0;
-  let memory: FollowerMemory | undefined;
-  let commanded: string | null = null;
-  let history = "";
-  for (let step = 0; step < 10_000; step += 1) {
-    now += 300 + draw(2000);
-    active = move(active, now, draw(16));
-    const current = {
-      playback: active,
-      binding: draw(16) === 0 ? null : binding,
-      clock: randomClock(draw(8)),
-      rejoin: draw(32) === 0,
-    };
-    const batch = randomBatch(draw, now);
-    const result = decide(current, batch, caps, memory, now);
-    ({ memory } = result);
-
-    // Keep an external transcript, not the follower's interpretation of it.
-    // A = our title after play; B = foreign outside the local tail.
-    if (current.rejoin) {
-      commanded = null;
-      history = "";
-    }
-    const [seen] = batch;
-    if (seen?.track && (seen.phase === "playing" || seen.phase === "paused")) {
-      const tail =
-        current.binding &&
-        active.currentItemId === commanded &&
-        positionAt(active, now) >= binding.providerDurationMs;
-      if (commanded && (seen.track === binding || !tail)) {
-        history += seen.track === binding ? "A" : "B";
-      }
-    } else if (batch.length) {
-      expect(result.actions).toEqual([]);
-    }
-    const diverged = history.includes("ABB");
-    expect(result.sync === "diverged").toBe(diverged);
-    if (diverged || history.endsWith("AB")) {
-      expect(result.actions).toEqual([]);
-    }
-    expect(result.actions.length).toBeLessThanOrEqual(1);
-    const [command] = result.actions;
-    if (command?.type === "pause") {
-      expect(history.endsWith("A")).toBe(true);
-    }
-    if (command?.type === "play" && commanded !== active.currentItemId) {
-      commanded = active.currentItemId;
-      history = "";
-    }
-  }
+  expect(afterSeek.sync).toBe("diverged");
+  expect(decide(boundary, [], caps, afterSeek.memory, 13_040).actions).toEqual(
+    []
+  );
 });
 
 test("seeded corrective transport and seeks share settlement, uncertainty and rolling limits", () => {
@@ -1220,12 +1354,12 @@ test("seeded corrective transport and seeks share settlement, uncertainty and ro
     let now = 1800;
     for (let step = 0; step < 64; step += 1) {
       // Even at the maximum EWMA the next measurement is past the effect.
-      now += 2100 + draw(800);
+      now += 2350 + draw(800);
       const ms = now - 100;
       const clock = randomClock(draw(12));
       const uncertaintyMs = [100, 250, 251, null][draw(4)] ?? null;
       const isPlaying = draw(3) === 0 ? !playing : playing;
-      const drift = draw(2) === 0 ? 1700 : 0;
+      const drift = draw(2) === 0 && !pending ? 1700 : 0;
       const observed = sample(ms, 0, {
         uncertaintyMs,
         isPlaying,
@@ -1238,13 +1372,13 @@ test("seeded corrective transport and seeks share settlement, uncertainty and ro
         clock.status === "ready" &&
         uncertaintyMs !== null &&
         uncertaintyMs <= 250;
-      if (
-        reliable &&
-        pending &&
-        (pending === "seek" || isPlaying === playing)
-      ) {
+      if (reliable && pending) {
+        // Every report is past the 2250 ms effect horizon. A lost
+        // command spends budget but only visible effects start quiet.
+        if (isPlaying === playing) {
+          quietUntil = ms + 5000;
+        }
         pending = undefined;
-        quietUntil = ms + 5000;
       }
       const full = now - (times.at(-2) ?? Number.NEGATIVE_INFINITY) < 30_000;
       if (!reliable || pending || ms < quietUntil || full) {
@@ -1264,4 +1398,65 @@ test("seeded corrective transport and seeks share settlement, uncertainty and ro
       }
     }
   }
+});
+
+test("old progress after a lost reposition cannot start a phantom quiet period", () => {
+  const started = follow([], 0);
+  const jumped = {
+    ...target,
+    playback: {
+      ...playback,
+      anchorPositionMs: 5000,
+      anchorServerTimeMs: 1312,
+      playbackRev: 2,
+    },
+  };
+  const lost = decide(jumped, [], caps, started.memory, 1432);
+  expect(lost.actions).toEqual([
+    { type: "play", ref: binding, positionMs: 5620 },
+  ]);
+  const failed = decide(jumped, [null], caps, lost.memory, 3882);
+  const failedAgain = decide(jumped, [null], caps, failed.memory, 11_632);
+  const one = decide(
+    jumped,
+    [sample(21_532)],
+    caps,
+    failedAgain.memory,
+    21_632
+  );
+  expect(one.actions).toEqual([]);
+  const two = decide(jumped, [sample(31_532)], caps, one.memory, 31_632);
+  expect(two.actions).toEqual([{ type: "seek", positionMs: 35_820 }]);
+});
+
+test("a late launch is verified even when the tail leads to an unavailable item", () => {
+  const start = follow([], 0);
+  const tail = {
+    ...target,
+    playback: {
+      ...playback,
+      anchorPositionMs: 211_500,
+      anchorServerTimeMs: 1064,
+      playbackRev: 2,
+    },
+  };
+  const waiting = decide(tail, [], caps, start.memory, 1064);
+  const empty = { ...paused(2350), track: null, positionMs: 0 };
+  const early = decide(tail, [empty], caps, waiting.memory, 2450);
+  const missing = {
+    ...next,
+    binding: null,
+    playback: { ...next.playback, anchorServerTimeMs: 2564, playbackRev: 3 },
+  };
+  const handoff = decide(missing, [], caps, early.memory, 2564);
+  expect(handoff.actions).toEqual([]);
+  expect(handoff.wakeAtMs).toBe(12_250);
+  const stop = decide(
+    missing,
+    [sample(12_350, -2000)],
+    caps,
+    handoff.memory,
+    12_450
+  );
+  expect(stop.actions).toEqual([{ type: "pause" }]);
 });

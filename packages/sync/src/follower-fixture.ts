@@ -54,24 +54,39 @@ export interface ActiveTarget extends FollowerTarget {
   readonly playback: Exclude<PlaybackState, { status: "idle" }>;
 }
 
-const item = (id: string) => ({
+interface Entry {
+  readonly binding: Binding | null;
+  readonly canonicalDurationMs: number;
+  readonly id: string;
+}
+
+const item = ({ id, canonicalDurationMs }: Entry) => ({
   id,
   trackId: id,
   addedByMemberId: "host",
-  canonicalDurationMs: first.playback.canonicalDurationMs,
+  canonicalDurationMs,
 });
 
 // Generate revisions with the room authority, including its natural-end tie
 // rule. No provider event is used to change the room's schedule.
-export const hostTimeline = () => {
+export const authorityTimeline = (items: readonly Entry[]) => {
+  const [current, ...upcoming] = items.map(item);
+  if (!current) {
+    throw new Error("Missing first queue item");
+  }
+  const bindings = new Map(items.map(({ id, binding }) => [id, binding]));
   let state: RoomState = {
     epoch: "test",
     jamId: "jam",
     hostMemberId: "host",
-    playback: first.playback,
+    playback: {
+      ...first.playback,
+      canonicalDurationMs: current.canonicalDurationMs,
+      currentItemId: current.id,
+    },
     queue: {
-      current: item("a"),
-      upcoming: ["b", "c", "d", "e"].map(item),
+      current,
+      upcoming,
       version: 1,
     },
     members: [
@@ -90,19 +105,9 @@ export const hostTimeline = () => {
     seq: 0,
     receipts: new Map(),
   };
-  const bindings = new Map([
-    ["a", song],
-    ["b", incoming],
-    ["c", recording("third")],
-    ["d", recording("fourth")],
-    ["e", recording("fifth")],
-  ]);
-  const target = (): ActiveTarget => {
+  const target = (): FollowerTarget => {
     const { playback } = state;
-    const binding = bindings.get(playback.currentItemId ?? "");
-    if (!binding || playback.status === "idle") {
-      throw new Error("Unexpected end of fixture queue");
-    }
+    const binding = bindings.get(playback.currentItemId ?? "") ?? null;
     return { binding, playback, clock: first.clock };
   };
   const advance = (at: number) => {
@@ -133,7 +138,10 @@ export const hostTimeline = () => {
     return target();
   };
   const deadline = () => {
-    const { playback } = target();
+    const { playback } = state;
+    if (playback.status !== "playing") {
+      return Number.POSITIVE_INFINITY;
+    }
     const { effects } = fastForward(state, playback.anchorServerTimeMs);
     const timer = effects.find((effect) => effect.type === "armTimer");
     if (!timer) {
@@ -144,14 +152,53 @@ export const hostTimeline = () => {
   return { target, advance, revise, deadline };
 };
 
+export const hostTimeline = () => {
+  const host = authorityTimeline(
+    [
+      song,
+      incoming,
+      recording("third"),
+      recording("fourth"),
+      recording("fifth"),
+    ].map((binding, index) => ({
+      binding,
+      id: String.fromCharCode(97 + index),
+      canonicalDurationMs: first.playback.canonicalDurationMs,
+    }))
+  );
+  const active = ({
+    binding,
+    playback,
+    clock,
+  }: FollowerTarget): ActiveTarget => {
+    if (!binding || playback.status === "idle") {
+      throw new Error("Unexpected end of fixture queue");
+    }
+    return { binding, playback, clock };
+  };
+  return {
+    deadline: host.deadline,
+    target: () => active(host.target()),
+    advance: (at: number) => active(host.advance(at)),
+    revise: (...args: Parameters<typeof host.revise>) =>
+      active(host.revise(...args)),
+  };
+};
+
 // ACKs and physical effects are deliberately independent: a new observation
 // can be requested at exactly the instant of dispatch.
-export const player = (caps = spotify, effectMs = 500, halfRttMs = 100) => {
+export const player = (
+  caps = spotify,
+  effectMs = 500,
+  halfRttMs = 100,
+  timing: ConstructorParameters<typeof FakeProvider>[2] = {}
+) => {
   const clock = FakeClock();
   const provider = new FakeProvider(clock, caps, {
     ackMs: 10,
     effectMs,
     rttMs: halfRttMs * 2,
+    ...timing,
   });
   let memory: FollowerMemory | undefined;
   const acks: Promise<void>[] = [];
@@ -184,7 +231,6 @@ export const player = (caps = spotify, effectMs = 500, halfRttMs = 100) => {
     clock.advanceTo(ms - halfRttMs);
     const request = provider.observe();
     clock.advanceTo(ms + halfRttMs);
-    await Promise.all(acks.splice(0));
     return await request;
   };
   const poll = async (
@@ -196,5 +242,9 @@ export const player = (caps = spotify, effectMs = 500, halfRttMs = 100) => {
     clock.advanceTo(ms);
     provider.manualChange(ref, positionMs);
   };
-  return { observe, poll, provider, step, switchTo };
+  const finish = async () => {
+    clock.advanceTo(clock.now() + (timing.ackMs ?? 10));
+    await Promise.all(acks.splice(0));
+  };
+  return { observe, poll, provider, step, switchTo, finish };
 };

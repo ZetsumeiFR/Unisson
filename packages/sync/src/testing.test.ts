@@ -310,13 +310,13 @@ test("in-flight Spotify autoplay across pause and resume still plays the next ti
   await step(next);
   expect(provider.commands).toEqual([
     { type: "play", ref: binding, positionMs: 500, atMs: 0 },
-    { type: "play", ref: binding, positionMs: 525, atMs: 213_060 },
+    { type: "play", ref: binding, positionMs: 500, atMs: 213_060 },
   ]);
   const verify = observe(213_800);
   clock.advanceTo(214_200);
   expect(await verify).toMatchObject({
     track: binding,
-    positionMs: 965,
+    positionMs: 940,
     phase: "playing",
   });
 });

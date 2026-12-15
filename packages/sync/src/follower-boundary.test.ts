@@ -151,7 +151,7 @@ test("the outgoing end before replay effect cannot hide two manual switches", as
   ]);
   expect(provider.commands).toEqual([
     { type: "play", ref: song, atMs: 0, positionMs: 500 },
-    { type: "play", ref: song, atMs: 213_000, positionMs: 525 },
+    { type: "play", ref: song, atMs: 213_000, positionMs: 500 },
   ]);
 });
 
@@ -204,13 +204,13 @@ test.each(["unknown", "buffering"] as const)(
     expect(await observe(291_000)).toMatchObject({
       track: incoming,
       phase: "playing",
-      positionMs: 20_025,
+      positionMs: 20_000,
     });
     expect(boundary).toBe("settling");
     expect(provider.commands.at(-1)).toEqual({
       type: "play",
       ref: incoming,
-      positionMs: 625,
+      positionMs: 600,
       atMs: 271_100,
     });
   }
@@ -255,7 +255,7 @@ test.each(["unknown", "buffering"] as const)(
 );
 
 test.each(["playing", "paused", "ended"] as const)(
-  "a previous %s sample cannot establish ownership or settle a repeated recording",
+  "a previous %s sample cannot settle a replay but the player remains ours",
   (phase) => {
     const step = alignedFollower();
     step(second, 213_000);
@@ -266,14 +266,17 @@ test.each(["playing", "paused", "ended"] as const)(
       sample(213_350, 210_000, song, phase)
     );
     expect([stale.sync, stale.actions]).toEqual(["settling", []]);
-    expect(step({ ...second, binding: null }, 213_480).actions).toEqual([]);
+    expect(step({ ...second, binding: null }, 213_480).actions).toEqual([
+      { type: "pause" },
+    ]);
     const loading = step(
       { ...second, binding: null },
       214_100,
       sample(213_700, 0, auto),
       sample(214_000, 300, auto)
     );
-    expect(loading.sync).toBe("unavailable");
+    // Paused before the end is not a credible auto-advance.
+    expect(loading.sync).toBe(phase === "paused" ? "diverged" : "unavailable");
   }
 );
 
@@ -359,7 +362,7 @@ test("ambiguous tail and boundary batches preserve the confirmed autoplay identi
   }
 });
 
-test("a new manual title during waitingTail is not the previously confirmed autoplay", () => {
+test("a second title after our end is still free-running playback", () => {
   for (const phase of ["unknown", "buffering", "ended"] as const) {
     const step = alignedFollower();
     step(first, 210_600, sample(210_500, 499, auto));
@@ -372,21 +375,25 @@ test("a new manual title during waitingTail is not the previously confirmed auto
       sample(211_800, 400, chosen, "buffering"),
       sample(212_500, 1100, chosen)
     );
-    expect(secondChoice.sync).toBe("diverged");
+    expect(secondChoice.sync).toBe("waitingTail");
     const boundary = step(second, 213_000);
-    expect([boundary.sync, boundary.actions]).toEqual(["diverged", []]);
+    expect([boundary.sync, boundary.actions]).toEqual([
+      "settling",
+      [{ type: "play", ref: song, positionMs: 500 }],
+    ]);
   }
 });
 
-test("an uncertain report cannot authorize an unknown title at the deadline", () => {
+test("a fresh post-end title after uncertainty permits exactly one handoff", () => {
   const step = alignedFollower();
   step(first, 211_100, sample(211_000, 999, auto));
   step(first, 212_100, sample(212_000, 0, chosen, "unknown"));
-  const frozen = step(second, 213_100, sample(213_000, 1000, chosen));
-  expect(frozen.actions).toEqual([]);
-  expect(step(second, 213_400, sample(213_300, 1300, chosen)).sync).toBe(
-    "diverged"
-  );
+  const handoff = step(second, 213_100, sample(213_000, 1000, chosen));
+  expect(handoff.actions).toEqual([
+    { type: "play", ref: song, positionMs: 600 },
+  ]);
+  const loading = step(second, 213_400, sample(213_300, 1300, chosen));
+  expect([loading.sync, loading.actions]).toEqual(["settling", []]);
 });
 
 test("sparse polling must not lengthen the provider's replay startup window", () => {
@@ -395,9 +402,9 @@ test("sparse polling must not lengthen the provider's replay startup window", ()
   step(first, 10_100, sample(10_000, 10_000));
   const replay = step(second, 213_000);
   expect(replay.actions).toEqual([
-    { type: "play", ref: song, positionMs: 2000 },
+    { type: "play", ref: song, positionMs: 500 },
   ]);
-  step(second, 213_700, sample(213_600, 2100));
+  step(second, 213_700, sample(213_600, 600));
   const changed = step(
     second,
     216_100,
@@ -457,7 +464,7 @@ test("a fast physical restart is visible before the expected latency", async () 
   const { apply, clock, observe, poll, provider } = await playerAtTail(200);
   apply(second, 213_000);
   const restarted = await observe(213_250);
-  expect(restarted).toMatchObject({ phase: "playing", positionMs: 575 });
+  expect(restarted).toMatchObject({ phase: "playing", positionMs: 475 });
   apply(second, 213_350, restarted);
   const aligned = await poll(second, 213_450);
   clock.advanceTo(215_000);

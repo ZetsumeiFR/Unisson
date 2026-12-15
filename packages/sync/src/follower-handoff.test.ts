@@ -43,12 +43,12 @@ test("a verified late join launches the next item with observed compensation", a
   expect(step(first, 210_000).sync).toBe("waitingTail");
   const boundary = await poll(next, 213_000);
   expect(boundary.actions).toEqual([
-    { type: "play", ref: incoming, positionMs: 725 },
+    { type: "play", ref: incoming, positionMs: 600 },
   ]);
   expect(await observe(233_000)).toMatchObject({
     track: incoming,
     phase: "playing",
-    positionMs: 20_125,
+    positionMs: 20_000,
   });
 });
 
@@ -66,16 +66,16 @@ test("the outgoing end resolves uncertainty before an unstarted same-title hando
   if (!uncertain) {
     throw new Error("Missing progress in the tail");
   }
-  step(first, 212_100, {
+  const repeat = targetAt(song, "b", 213_000, 2);
+  const deferred = step(repeat, 213_000, {
     ...uncertain,
     phase: "unknown",
     isPlaying: false,
   });
-  const repeat = targetAt(song, "b", 213_000, 2);
-  expect(step(repeat, 213_000).actions).toEqual([]);
+  expect(deferred.actions).toEqual([]);
   const launch = await poll(repeat, 215_000);
   expect(launch.actions).toEqual([
-    { type: "play", ref: song, positionMs: 2725 },
+    { type: "play", ref: song, positionMs: 2600 },
   ]);
 });
 
@@ -127,10 +127,10 @@ test("a nearby same-recording restart proves ownership before predicted effect",
   const repeat = targetAt(song, "b", 1200, 2);
   step(repeat, 1200);
   const start = await observe(1300);
-  expect(start?.positionMs).toBe(605);
+  expect(start?.positionMs).toBe(460);
   step(repeat, 1400, start);
   const progress = await observe(1550);
-  expect(progress?.positionMs).toBe(855);
+  expect(progress?.positionMs).toBe(710);
   const aligned = step(repeat, 1650, progress);
   switchTo(3000, chosen, 0);
   await poll(repeat, 11_000);
@@ -165,7 +165,7 @@ test("Apple cadence recognizes a near replay before its 100 ms startup estimate"
 });
 
 test.each([1800, 3000, 5000])(
-  "an unverified long outgoing run cannot own or settle a replay delayed %i ms",
+  "an outgoing run confirms player control without settling a replay delayed %i ms",
   async (delay) => {
     const { step, provider, poll, observe } = player(spotify, delay);
     const long = { ...song, providerDurationMs: 216_000 };
@@ -179,8 +179,15 @@ test.each([1800, 3000, 5000])(
     expect(old).toMatchObject({ track: long, positionMs: 214_500 - delay });
     const pending = step(repeat, 214_100, old);
     const stop = step({ ...repeat, binding: null }, 214_200);
-    expect([pending.sync, stop.actions]).toEqual(["settling", []]);
-    expect(provider.commands).toHaveLength(2);
+    expect([pending.sync, stop.actions]).toEqual([
+      "settling",
+      [{ type: "pause" }],
+    ]);
+    expect(provider.commands).toHaveLength(3);
+    expect(await observe(214_500 + delay)).toMatchObject({
+      track: long,
+      phase: "paused",
+    });
   }
 );
 

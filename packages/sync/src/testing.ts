@@ -17,8 +17,8 @@ export const FakeClock = () => {
   };
   const schedule = (at: number, run: () => void) => {
     checkTime(at);
-    tasks.push({ at, run });
-    tasks.sort((a, b) => a.at - b.at);
+    const index = tasks.findIndex((task) => task.at > at);
+    tasks.splice(index < 0 ? tasks.length : index, 0, { at, run });
   };
   const advanceTo = (at: number) => {
     checkTime(at);
@@ -38,7 +38,11 @@ interface Timing {
   readonly ackMs?: number;
   /** Duration from physical effect to resumed playback, independent of ACK. */
   readonly bufferMs?: number;
+  readonly crossfadeMs?: number;
+  readonly durationMs?: (track: Binding) => number;
   readonly effectMs?: number;
+  /** No successor stops playback. Returning the same track models repeat. */
+  readonly next?: (track: Binding) => Binding;
   readonly rttMs?: number;
 }
 
@@ -54,6 +58,8 @@ export class FakeProvider implements ProviderAdapter {
   #phase: Observation["phase"] = "paused";
   #generation = 0;
   #sampleN = 0;
+  #lastEffect = 0;
+  #origin: "listener" | "follower" | "auto" | null = null;
 
   constructor(
     clock: FakeClock,
@@ -71,10 +77,50 @@ export class FakeProvider implements ProviderAdapter {
 
   manualChange(track: Binding, positionMs: number) {
     this.#generation += 1;
+    this.#origin = "listener";
     this.#track = track;
     this.#position = positionMs;
+    this.#resume();
+  }
+
+  manualPause() {
+    this.#generation += 1;
+    this.#position = this.#progress();
+    this.#phase = "paused";
+  }
+
+  #duration(track: Binding) {
+    return this.#timing.durationMs?.(track) ?? track.providerDurationMs;
+  }
+
+  #resume() {
+    const track = this.#track;
+    if (!track) {
+      return;
+    }
     this.#since = this.#clock.now();
     this.#phase = "playing";
+    const generation = this.#generation;
+    const { next, crossfadeMs = 0 } = this.#timing;
+    const remaining = this.#duration(track) - this.#position;
+    const at = this.#since + Math.max(0, remaining - (next ? crossfadeMs : 0));
+    this.#clock.schedule(at, () => {
+      if (generation !== this.#generation) {
+        return;
+      }
+      if (!next) {
+        this.#position = this.#duration(track);
+        this.#phase = "ended";
+        return;
+      }
+      this.#track = next(track);
+      if (this.#duration(this.#track) <= crossfadeMs) {
+        throw new RangeError("Crossfade must be shorter than its successor");
+      }
+      this.#position = 0;
+      this.#origin = "auto";
+      this.#resume();
+    });
   }
 
   play(ref: Binding, positionMs: number) {
@@ -91,23 +137,49 @@ export class FakeProvider implements ProviderAdapter {
 
   #send(command: ProviderCommand) {
     const atMs = this.#clock.now();
-    this.commands.push({ ...command, atMs });
-    const { effectMs = 0, ackMs = 0 } = this.#timing;
-    this.#clock.schedule(atMs + effectMs, () => this.#apply(command));
+    this.dispatch(command);
+    const { ackMs = 0 } = this.#timing;
     return new Promise<void>((resolve) => {
       this.#clock.schedule(atMs + ackMs, resolve);
     });
   }
 
+  /** Same physical path as the async adapter, without waiting for an ACK. */
+  dispatch(
+    command: ProviderCommand,
+    expected?: Binding,
+    delay = this.#timing.effectMs ?? 0
+  ) {
+    const atMs = this.#clock.now();
+    this.commands.push({ ...command, atMs });
+    this.#lastEffect = Math.max(this.#lastEffect, atMs + delay);
+    this.#clock.schedule(this.#lastEffect, () => {
+      if (
+        expected &&
+        command.type !== "play" &&
+        expected.providerTrackId !== this.#track?.providerTrackId
+      ) {
+        if (expected.provider !== "spotify") {
+          return;
+        }
+        if (command.type === "seek") {
+          this.#apply({ ...command, type: "play", ref: expected });
+          return;
+        }
+      }
+      this.#apply(command);
+    });
+  }
+
   #apply(command: ProviderCommand) {
-    this.#generation += 1;
-    const generation = this.#generation;
     if (command.type === "pause") {
-      this.#position = this.#progress();
-      this.#phase = "paused";
+      this.manualPause();
       return;
     }
+    this.#generation += 1;
+    const generation = this.#generation;
     if (command.type === "play") {
+      this.#origin = "follower";
       this.#track = command.ref;
     }
     if (!this.#track) {
@@ -116,7 +188,7 @@ export class FakeProvider implements ProviderAdapter {
     this.#position = snapPosition(
       command.positionMs,
       this.capabilities.seekGranularityMs,
-      this.#track.providerDurationMs
+      this.#duration(this.#track)
     );
     if (command.type === "seek" && this.#phase === "paused") {
       return;
@@ -126,8 +198,7 @@ export class FakeProvider implements ProviderAdapter {
       this.#clock.now() + (this.#timing.bufferMs ?? 0),
       () => {
         if (generation === this.#generation) {
-          this.#since = this.#clock.now();
-          this.#phase = "playing";
+          this.#resume();
         }
       }
     );
@@ -137,9 +208,25 @@ export class FakeProvider implements ProviderAdapter {
     const elapsed =
       this.#phase === "playing" ? this.#clock.now() - this.#since : 0;
     return Math.min(
-      this.#track?.providerDurationMs ?? 0,
+      this.#track ? this.#duration(this.#track) : 0,
       this.#position + elapsed
     );
+  }
+
+  /** Physical state for the simulator's independent oracle, not an adapter report. */
+  snapshot() {
+    const positionMs = this.#progress();
+    const durationMs = this.#track ? this.#duration(this.#track) : 0;
+    const phase =
+      this.#track && positionMs === durationMs ? "ended" : this.#phase;
+    return {
+      durationMs,
+      origin: this.#origin,
+      track: this.#track,
+      positionMs,
+      phase,
+      isPlaying: phase === "playing",
+    };
   }
 
   observe(): Promise<Observation | null> {
@@ -150,16 +237,12 @@ export class FakeProvider implements ProviderAdapter {
     const sampleN = this.#sampleN;
     return new Promise((resolve, reject) => {
       this.#clock.schedule(start + rttMs / 2, () => {
-        const positionMs = this.#progress();
-        const phase =
-          positionMs === this.#track?.providerDurationMs
-            ? "ended"
-            : this.#phase;
+        const { track, positionMs, phase, isPlaying } = this.snapshot();
         const snapshot = {
-          track: this.#track,
+          track,
           positionMs,
           phase,
-          isPlaying: phase === "playing",
+          isPlaying,
           sampleN,
           measuredAtMs: this.#clock.now(),
           uncertaintyMs: rttMs / 2,

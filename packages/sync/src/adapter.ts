@@ -4,7 +4,11 @@ export type ProviderRef = Pick<Binding, "provider" | "providerTrackId"> &
   Partial<Pick<Binding, "providerDurationMs">>;
 
 export interface Capabilities {
+  /** Maximum early transition, including duration error and crossfade. Default 2 s. */
+  readonly endSlackMs?: number;
   readonly initialLatencyMs: number;
+  /** Maximum delay to physical effect, excluding report staleness. Default 2 s. */
+  readonly maxEffectMs?: number;
   readonly minCommandIntervalMs: number;
   readonly observationStalenessMs: number;
   readonly reportsState: boolean;
@@ -24,6 +28,12 @@ export interface Observation {
   readonly uncertaintyMs: number | null;
 }
 
+/**
+ * Apply commands in order. Guard pause/seek against changes of loaded track
+ * where possible; Spotify can replace the URI and position together for seek.
+ * Report loading/ads as buffering, an empty player as paused with track null,
+ * and ended only when the loaded recording actually ran out.
+ */
 export interface ProviderAdapter {
   readonly capabilities: Capabilities;
   readonly observe: () => Promise<Observation | null>;
