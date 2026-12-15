@@ -192,21 +192,18 @@ const MemberActions = ({
         {failure}
       </CardContent>
       <CardFooter className="flex-col gap-2">
-        {canLink ? (
-          <Button
-            className="w-full"
-            nativeButton={false}
-            render={
-              <Link search={{ redirect: invitePath(code) }} to="/onboarding" />
-            }
-          >
-            <span className="truncate">Lier un service</span>
-          </Button>
-        ) : (
-          <Button className="w-full" disabled type="button" variant="outline">
-            <span className="truncate">Lier un service</span>
-          </Button>
-        )}
+        {/* Always a link: when no service can be linked, the onboarding page
+            says so itself and comes back to this invitation. */}
+        <Button
+          className="w-full"
+          nativeButton={false}
+          render={
+            <Link search={{ redirect: invitePath(code) }} to="/onboarding" />
+          }
+          variant={canLink ? "default" : "outline"}
+        >
+          <span className="truncate">Lier un service</span>
+        </Button>
         <Button
           className="w-full"
           disabled={isJoining}
