@@ -41,6 +41,7 @@
     "db:stop": "docker compose stop postgres",
     "db:studio": "turbo run db:studio -F @unisson/db --",
     "db:watch": "docker compose up postgres",
+    "demo:spotify": "bun packages/api/scripts/seed-demo.ts --serve",
     "dev": "turbo run dev",
     "dev:server": "turbo run dev -F server --",
     "dev:web": "turbo run dev -F web --",
