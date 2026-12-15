@@ -17,24 +17,18 @@ import { useCallback, useId } from "react";
 import { ProviderLogo } from "@/components/app-shell/provider-logo";
 import type { Service, ServiceId } from "@/components/providers/services";
 
-/** A service the member has linked, with the account's name when it gave one. */
 export interface LinkedService {
   readonly account: string | null;
   readonly service: Service;
 }
 
 export interface ServiceChoiceProps {
-  /** The join is running: the choice is settled. */
   readonly disabled: boolean;
   readonly entries: readonly LinkedService[];
   readonly onChange: (service: ServiceId) => void;
   readonly selected: LinkedService;
 }
 
-/**
- * The service the member will hear the jam on. One linked service is a fact
- * to read; several are a choice to make.
- */
 export const ServiceChoice = ({
   disabled,
   entries,

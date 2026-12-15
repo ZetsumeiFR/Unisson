@@ -16,7 +16,6 @@ interface HowItWorksStep {
   readonly title: string;
 }
 
-/** Rendered in order; the visible numeral is the index, so it never drifts. */
 const HOW_IT_WORKS_STEPS: readonly HowItWorksStep[] = [
   {
     id: "cree",
@@ -54,7 +53,6 @@ export const LandingHowItWorks = () => (
         </p>
       </CardHeader>
 
-      {/* A 1px gap over a border-colored sheet draws the hairlines between steps. */}
       <ol className="bg-border border-border grid grid-cols-1 gap-px border-t @4xl:grid-cols-3">
         {HOW_IT_WORKS_STEPS.map((step, index) => (
           <li className="bg-card min-w-0 p-3" key={step.id}>

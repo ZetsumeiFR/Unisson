@@ -27,14 +27,12 @@ import { JoinActions } from "./invite-actions";
 import { LoadFailure } from "./load-failure";
 import { hasCode, INLINE_ERROR, retryUnlessRefused } from "./request";
 
-/** One card, centered under the public header, whatever the invitation's state. */
 const InviteCard = ({ children }: { readonly children: ReactNode }) => (
   <main className="flex items-center justify-center p-4 py-10 md:p-6">
     <Card className="w-full max-w-md wrap-anywhere">{children}</Card>
   </main>
 );
 
-/** The card while `jam.previewInvite` has not answered, in the card's own layout. */
 const InviteSkeleton = () => (
   <>
     <CardHeader aria-busy="true" className="gap-2">
@@ -113,14 +111,9 @@ const InviteHeading = ({
 );
 
 export interface InvitePageProps {
-  /** The invitation code from the link, in upper case. */
   readonly code: string;
 }
 
-/**
- * Where an invitation link lands: which jam it is and who invites, then the
- * way in for this visitor.
- */
 export const InvitePage = ({ code }: InvitePageProps) => {
   const preview = useQuery(
     orpc.jam.previewInvite.queryOptions({
@@ -151,7 +144,6 @@ export const InvitePage = ({ code }: InvitePageProps) => {
       </InviteCard>
     );
   }
-  // Until the read has answered, the link is neither valid nor invalid.
   if (!preview.isSuccess) {
     return (
       <InviteCard>

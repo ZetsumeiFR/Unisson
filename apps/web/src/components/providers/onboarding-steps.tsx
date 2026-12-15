@@ -54,7 +54,6 @@ export interface ChooseStepProps {
   readonly notice: ReactNode;
   readonly onChoose: (service: ServiceId) => void;
   readonly onSkip: () => void;
-  /** The services this instance enables. */
   readonly services: readonly Service[];
 }
 
@@ -173,7 +172,6 @@ const CONNECT_DESCRIPTIONS: Record<ServiceId, string> = {
 };
 
 export interface ConnectStepProps {
-  /** A request is running: the action is locked. */
   readonly busy: boolean;
   readonly notice: ReactNode;
   /** Absent while the service cannot be linked yet. */
@@ -181,7 +179,6 @@ export interface ConnectStepProps {
   readonly onSkip: () => void;
   readonly retry?: boolean;
   readonly service: Service;
-  /** The account is being checked after the return from the service. */
   readonly verifying: boolean;
 }
 
@@ -194,7 +191,6 @@ export const ConnectStep = ({
   service,
   verifying,
 }: ConnectStepProps) => {
-  // Null while the spinner takes the icon's place.
   const iconRef = useRef<RingsLinkedIconHandle | null>(null);
   const handleMouseEnter = useCallback(
     () => iconRef.current?.startAnimation(),
@@ -219,7 +215,6 @@ export const ConnectStep = ({
           </ItemMedia>
           <ItemContent>
             <ItemTitle>{service.name}</ItemTitle>
-            {/* Same line in both states, so the actions below never move. */}
             {verifying ? (
               <ItemDescription role="status">
                 Vérification de ton compte…
@@ -261,7 +256,6 @@ export const ConnectStep = ({
 };
 
 export interface ReadyStepProps {
-  /** The linked account's display name, when the service gave one. */
   readonly accountName: string | null;
   readonly busy?: boolean;
   readonly continueLabel: string;

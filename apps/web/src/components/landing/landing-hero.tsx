@@ -46,7 +46,6 @@ const HERO_FEATURES: readonly HeroFeature[] = [
 export const LandingHero = () => (
   <LandingSection className="pt-8 sm:pt-12" labelledBy="hero-title">
     <div className="border-border w-full overflow-hidden border">
-      {/* Content sits low in a tall frame, above the cells that share its hairlines. */}
       <div className="flex flex-col items-start gap-4 px-6 pt-16 pb-6 sm:pt-24 lg:pt-32">
         <h1
           className="text-foreground max-w-3xl text-3xl font-semibold tracking-tight text-balance sm:text-4xl lg:text-5xl lg:leading-[1.05]"
@@ -63,7 +62,6 @@ export const LandingHero = () => (
         </div>
       </div>
 
-      {/* A 1px gap over a border-colored sheet draws the hairlines between cells. */}
       <div className="bg-border border-border grid grid-cols-1 gap-px border-t lg:grid-cols-3">
         {HERO_FEATURES.map((feature) => (
           <a

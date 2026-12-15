@@ -86,7 +86,9 @@ export const ProviderOnboarding = () => {
   const status = useQuery(
     orpc.providers.status.queryOptions({ meta: INLINE_ERROR })
   );
+  const requested = search.service ?? search.linked ?? search.linkError;
   const spotify = useSpotifyLink({
+    active: requested === "spotify",
     callbackError: search.error,
     linked: status.data?.spotify.linked,
     linkRefused: search.linkError === "spotify",
@@ -96,6 +98,7 @@ export const ProviderOnboarding = () => {
   });
 
   const { redirect } = search;
+  const { reset: resetSpotify } = spotify;
   const leave = useCallback(() => {
     if (redirect) {
       navigate({ href: redirect });
@@ -105,13 +108,15 @@ export const ProviderOnboarding = () => {
   }, [navigate, redirect]);
   const choose = useCallback(
     (service: ServiceId) => {
+      resetSpotify();
       navigate({ search: { redirect, service } });
     },
-    [navigate, redirect]
+    [navigate, redirect, resetSpotify]
   );
   const goBack = useCallback(() => {
+    resetSpotify();
     navigate({ search: { redirect } });
-  }, [navigate, redirect]);
+  }, [navigate, redirect, resetSpotify]);
   const { refetch: refetchConfig } = config;
   const { refetch: refetchStatus } = status;
   const reload = useCallback(() => {
@@ -129,8 +134,6 @@ export const ProviderOnboarding = () => {
       </WizardCard>
     );
   }
-  // Until both reads have answered, nothing is known: not the services, not
-  // whether one is already linked.
   if (!(config.isSuccess && status.isSuccess)) {
     return (
       <WizardCard>
@@ -143,7 +146,6 @@ export const ProviderOnboarding = () => {
     (service) => config.data.providers[service.id]
   );
   const linked = enabled.find((service) => status.data[service.id].linked);
-  const requested = search.service ?? search.linked ?? search.linkError;
   const current = enabled.find((service) => service.id === requested);
   const selected = linked ?? current;
   const continueLabel = redirect ? "Continuer" : "Ouvrir le tableau de bord";

@@ -30,7 +30,6 @@ const SERVICE_NAMES = new Intl.ListFormat("fr", {
   type: "disjunction",
 });
 
-/** The actions' place while the session or the linked services are unknown. */
 const ActionsSkeleton = () => (
   <CardFooter aria-busy="true" className="flex-col gap-2">
     <p className="sr-only" role="status">
@@ -45,7 +44,6 @@ interface SignedOutActionsProps {
   readonly code: string;
 }
 
-/** Both ways in come back to this invitation once signed in. */
 const SignedOutActions = ({ code }: SignedOutActionsProps) => (
   <CardFooter className="flex-col gap-2">
     <Button
@@ -83,7 +81,6 @@ const joinFailure = (error: unknown): string => {
 
 interface MemberActionsProps {
   readonly code: string;
-  /** The services this instance lets a member link. */
   readonly linkable: readonly Service[];
   /** The member's linked services: none means joining as a spectator. */
   readonly linked: readonly LinkedService[];
@@ -134,7 +131,6 @@ const MemberActions = ({
     mutate({ code, provider });
   }, [code, mutate, provider]);
 
-  // In flight, or done and waiting for the jam's page to open.
   const isJoining = join.isPending || join.isSuccess;
   const failure = join.isError ? (
     <Alert className={REVEAL} variant="destructive">
@@ -142,7 +138,6 @@ const MemberActions = ({
       <AlertTitle className="line-clamp-none">
         Impossible de rejoindre
       </AlertTitle>
-      {/* Muted text on the red tint falls just under 4.5:1 in the light theme. */}
       <AlertDescription className="text-foreground">
         <p className="text-pretty">{joinFailure(join.error)}</p>
       </AlertDescription>
@@ -223,11 +218,6 @@ export interface JoinActionsProps {
   readonly code: string;
 }
 
-/**
- * What the visitor can do with a valid invitation. It depends on two reads,
- * the session and the linked services, and nothing is offered until both have
- * answered.
- */
 export const JoinActions = ({ code }: JoinActionsProps) => {
   const session = authClient.useSession();
   const isSignedIn = Boolean(session.data);

@@ -68,7 +68,6 @@ const HOST_ALPHABET = [
   "\u3002",
 ];
 
-// Deterministic generator: the same inputs on every run.
 const createRandom = (seed: number) => {
   let state = seed;
   return (limit: number): number => {

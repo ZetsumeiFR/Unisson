@@ -11,14 +11,14 @@ import { getServerUrl } from "../lib/server-url";
 export function createQueryClient() {
   return new QueryClient({
     queryCache: new QueryCache({
-      onError: (error, query) => {
+      onError: (_error, query) => {
         // A region that shows its own error and retry opts out.
         if (query.meta?.inlineError) {
           return;
         }
-        toast.error(`Error: ${error.message}`, {
+        toast.error("Le chargement a échoué.", {
           action: {
-            label: "retry",
+            label: "Réessayer",
             onClick: () => {
               query.invalidate();
             },

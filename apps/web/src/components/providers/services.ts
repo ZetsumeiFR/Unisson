@@ -1,9 +1,5 @@
 import type { ProviderId } from "@/components/app-shell/provider-logo";
 
-/**
- * The music services, keyed as `config.get` and `providers.status` key them.
- * `connectLabel` names the action that links the service.
- */
 export const SERVICES = [
   {
     connectLabel: "Connecter Spotify",

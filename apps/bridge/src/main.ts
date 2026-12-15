@@ -12,8 +12,6 @@ const renderTick = (sequence: number): void => {
   statusElement.textContent = `Bridge actif (${windowLabel}) - tick #${sequence}`;
 };
 
-// The Rust side emits a tick every second so the hidden webview keeps running
-// even when the OS throttles timers of invisible windows.
 await listen<number>(TICK_EVENT, (event) => {
   renderTick(event.payload);
 });

@@ -35,7 +35,6 @@ const SKELETON_ROWS = ["first", "second", "third"] as const;
  */
 const ROWS = "-mx-3 flex flex-col gap-1";
 
-/** The rows while `jam.listMine` has not answered, in the rows' own layout. */
 const JamListSkeleton = () => (
   <div aria-busy="true" className={ROWS}>
     <p className="sr-only" role="status">
@@ -57,7 +56,6 @@ interface JamListEmptyProps {
   readonly onCreate: () => void;
 }
 
-/** No jam yet: what one is for, and the way to start the first. */
 const JamListEmpty = ({ onCreate }: JamListEmptyProps) => (
   <Empty className="gap-7 border-0 px-0 py-8 md:px-0 md:py-12">
     <EmptyHeader className="max-w-md gap-4">
@@ -89,11 +87,9 @@ const JamListEmpty = ({ onCreate }: JamListEmptyProps) => (
 );
 
 export interface JamListProps {
-  /** Opens the creation dialog: the empty state's one action. */
   readonly onCreate: () => void;
 }
 
-/** The jams the signed-in user hosts or has joined, most recent first. */
 export const JamList = ({ onCreate }: JamListProps) => {
   const jams = useQuery(orpc.jam.listMine.queryOptions({ meta: INLINE_ERROR }));
   const { refetch } = jams;
@@ -108,7 +104,6 @@ export const JamList = ({ onCreate }: JamListProps) => {
       </LoadFailure>
     );
   }
-  // Until the read has answered, nothing is known: not even that there is none.
   if (!jams.isSuccess) {
     return <JamListSkeleton />;
   }

@@ -47,14 +47,12 @@ const selectAll = (event: FocusEvent<HTMLInputElement>) => {
 };
 
 export interface InvitePanelProps {
-  /** Actions on the invitation, under the link. */
   readonly children?: ReactNode;
   readonly code: string;
   /** Moves focus to the link when the panel replaces what had it. */
   readonly focusOnMount?: boolean;
 }
 
-/** An invitation as a member shares it: the link to copy and its QR code. */
 export const InvitePanel = ({
   children,
   code,
@@ -153,7 +151,6 @@ export interface RegenerateInviteProps {
   readonly onCodeChange: (code: string) => void;
 }
 
-/** The host's way to cut off a link that went too far. */
 export const RegenerateInvite = ({
   jamId,
   onCodeChange,
@@ -200,7 +197,6 @@ export const RegenerateInvite = ({
         <RefreshCwIcon aria-hidden="true" data-icon="inline-start" />
         <span className="truncate">Régénérer le lien</span>
       </AlertDialogTrigger>
-      {/* One shrinkable column: a long label truncates instead of widening it. */}
       <AlertDialogContent className="grid-cols-1 wrap-anywhere">
         <AlertDialogHeader>
           <AlertDialogTitle>Régénérer le lien ?</AlertDialogTitle>
@@ -223,7 +219,6 @@ export const RegenerateInvite = ({
             onClick={handleConfirm}
             type="button"
           >
-            {/* The spinner takes the icon's slot, so the button keeps its width. */}
             {isPending ? (
               <Spinner aria-hidden="true" data-icon="inline-start" />
             ) : (

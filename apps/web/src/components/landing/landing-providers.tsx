@@ -20,6 +20,7 @@ import { RotateCwIcon } from "lucide-react";
 import { useCallback } from "react";
 import type { ProviderId } from "@/components/app-shell/provider-logo";
 import { ProviderLogo } from "@/components/app-shell/provider-logo";
+import { INLINE_ERROR } from "@/components/jams/request";
 import { orpc } from "@/utils/orpc";
 
 import { LandingSection } from "./landing-section";
@@ -65,7 +66,6 @@ const GRID_COLUMNS: Record<number, string> = {
   3: "@4xl:grid-cols-3",
 };
 
-/** A 1px gap over a border-colored sheet draws the hairlines between cells. */
 const GRID_CLASS = "bg-border border-border grid grid-cols-1 gap-px border-t";
 const CELL_CLASS = "bg-card min-w-0 p-3";
 
@@ -150,7 +150,9 @@ const ProvidersList = ({ providers }: ProvidersListProps) => (
 );
 
 export const LandingProviders = () => {
-  const { data, isError, refetch } = useQuery(orpc.config.get.queryOptions());
+  const { data, isError, refetch } = useQuery(
+    orpc.config.get.queryOptions({ meta: INLINE_ERROR })
+  );
   const handleRetry = useCallback(async () => {
     await refetch();
   }, [refetch]);

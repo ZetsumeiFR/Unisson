@@ -6,7 +6,6 @@ import { LandingSection } from "./landing-section";
 export const LandingCta = () => (
   <LandingSection labelledBy="cta-title">
     <Card className="relative isolate w-full overflow-hidden p-0">
-      {/* Dot grid backdrop */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-y-0 right-0 -z-10 hidden w-1/2 bg-[size:18px_18px] bg-[radial-gradient(circle_at_1px_1px,_var(--color-border)_1px,_transparent_0)] [mask-image:radial-gradient(ellipse_at_center,black,transparent_75%)] opacity-60 md:block"

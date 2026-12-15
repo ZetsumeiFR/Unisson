@@ -16,7 +16,6 @@ export interface AuthCardProps {
   readonly title: string;
 }
 
-/** The card both auth forms share: heading, the form, the link to the other flow. */
 export const AuthCard = ({
   children,
   description,
@@ -59,7 +58,6 @@ export interface AuthAlertProps {
   readonly title: string;
 }
 
-/** Why the last sign-in or sign-up request did not go through. */
 export const AuthAlert = ({ children, title }: AuthAlertProps) => (
   <Alert className={REVEAL} variant="destructive">
     <CircleAlertIcon aria-hidden="true" />

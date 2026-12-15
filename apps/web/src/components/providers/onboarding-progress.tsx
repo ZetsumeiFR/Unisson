@@ -30,7 +30,6 @@ export const stepPanelProps = (step: StepNumber) =>
   }) as const;
 
 export interface OnboardingProgressProps {
-  /** Shown only on a step the user can leave backwards. */
   readonly onBack?: () => void;
   readonly step: StepNumber;
 }

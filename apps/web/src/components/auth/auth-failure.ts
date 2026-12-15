@@ -15,7 +15,6 @@ const CAUSES: Record<string, string> = {
 export const UNREACHABLE =
   "Le serveur est injoignable. Vérifie ta connexion, puis réessaie.";
 
-/** The French cause of a rejected sign-in or sign-up, from Better Auth's code. */
 export const authFailure = (error: AuthError, fallback: string): string => {
   if (error.status === TOO_MANY_REQUESTS) {
     return "Trop de tentatives. Réessaie dans une minute.";

@@ -59,7 +59,7 @@ const Header = ({ inShell = false, leading, title }: HeaderProps) => {
   }
 
   return (
-    <header className="bg-background flex h-12 shrink-0 items-center justify-between border-b px-4">
+    <header className="bg-background flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b px-4 py-1.5">
       <div className="flex min-w-0 items-center gap-2">
         {leading ? (
           <>
@@ -68,14 +68,14 @@ const Header = ({ inShell = false, leading, title }: HeaderProps) => {
           </>
         ) : null}
         {title ? (
-          <h1 className="truncate text-sm font-semibold tracking-tight">
+          <h1 className="text-sm font-semibold tracking-tight wrap-anywhere">
             {title}
           </h1>
         ) : (
           <BrandLink />
         )}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="ms-auto flex items-center gap-2">
         <UserMenu />
         <ModeToggle />
       </div>

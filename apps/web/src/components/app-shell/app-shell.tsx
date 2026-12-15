@@ -8,7 +8,7 @@ import type * as React from "react";
 
 import Header from "@/components/header";
 
-import { AppSidebar } from "./app-sidebar";
+import { AppSidebar, SIDEBAR_TOGGLE_LABEL } from "./app-sidebar";
 
 const getShellTitle = (pathname: string): string => {
   if (pathname.startsWith("/reglages")) {
@@ -42,7 +42,9 @@ export const AppShell = ({ children }: AppShellProps) => {
       <SidebarInset className="min-w-0">
         <Header
           inShell
-          leading={<SidebarTrigger type="button" />}
+          leading={
+            <SidebarTrigger aria-label={SIDEBAR_TOGGLE_LABEL} type="button" />
+          }
           title={title}
         />
         <div className="flex min-h-0 flex-1 flex-col gap-6 p-4 md:p-6">

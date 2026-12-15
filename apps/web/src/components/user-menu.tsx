@@ -39,7 +39,6 @@ export default function UserMenu() {
     return (
       <Button
         nativeButton={false}
-        // An invitation is worth coming back to once signed in.
         render={
           <Link
             search={{

@@ -41,9 +41,7 @@ interface CreatedJam {
   readonly name: string;
 }
 
-/** The second step: the jam exists, here is how friends get in. */
 const InviteStep = ({ jam }: { readonly jam: CreatedJam }) => {
-  // The code the jam was created with, until the host regenerates the link.
   const [code, setCode] = useState(jam.inviteCode);
 
   return (
@@ -153,7 +151,6 @@ const CreateJamFlow = () => {
           <AlertTitle className="line-clamp-none">
             Création impossible
           </AlertTitle>
-          {/* Muted text on the red tint falls just under 4.5:1 in the light theme. */}
           <AlertDescription className="text-foreground">
             <p className="text-pretty">{createFailure(create.error)}</p>
           </AlertDescription>
@@ -165,7 +162,6 @@ const CreateJamFlow = () => {
           <span className="truncate">Annuler</span>
         </DialogClose>
         <Button disabled={create.isPending} type="submit">
-          {/* The spinner takes the icon's slot, so the button keeps its width. */}
           {create.isPending ? (
             <Spinner aria-hidden="true" data-icon="inline-start" />
           ) : (
@@ -188,19 +184,14 @@ export interface CreateJamDialogProps {
   readonly returnFocusRef: RefObject<HTMLElement | null>;
 }
 
-/**
- * Names a jam, creates it, then shows its invitation in the same dialog. Each
- * step closes from its footer, so the popup carries no corner cross.
- */
 export const CreateJamDialog = ({
   onOpenChange,
   open,
   returnFocusRef,
 }: CreateJamDialogProps) => (
   <Dialog onOpenChange={onOpenChange} open={open}>
-    {/* One shrinkable column, so a long name wraps instead of widening the
-        popup. The kit draws no backdrop for a dialog opened from a dialog, so
-        while the regeneration is being confirmed this popup wears the kit's
+    {/* The kit draws no backdrop for a dialog opened from a dialog, so while
+        the regeneration is being confirmed this popup wears the kit's
         backdrop itself: same tint, same blur. */}
     <DialogContent
       className="grid-cols-1 wrap-anywhere data-nested-dialog-open:after:absolute data-nested-dialog-open:after:inset-0 data-nested-dialog-open:after:bg-black/10 data-nested-dialog-open:after:backdrop-blur-xs sm:max-w-lg"

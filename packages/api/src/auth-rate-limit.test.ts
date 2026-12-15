@@ -37,7 +37,6 @@ afterAll(async () => {
   }
 });
 
-/** A failed sign-in whose forwarded chain and socket peer are crafted by the test. */
 const failedSignIn = async (peer: string, forwardedFor?: string) => {
   const headers = new Headers({ "content-type": "application/json", origin });
   if (forwardedFor) {
@@ -60,7 +59,6 @@ const storedKeys = async () =>
     .map(({ key }) => key)
     .sort();
 
-/** Runs one attempt past the limit, strictly in order: the order is what is under test. */
 const attemptsPastLimit = (attempt: (index: number) => Promise<number>) =>
   Array.from({ length: SIGN_IN_LIMIT + 1 }, (_, index) => index).reduce<
     Promise<number[]>
