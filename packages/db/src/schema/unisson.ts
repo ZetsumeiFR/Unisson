@@ -1,6 +1,7 @@
 import { defineRelationsPart } from "drizzle-orm";
 import {
   bigint,
+  foreignKey,
   index,
   integer,
   pgEnum,
@@ -8,6 +9,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
@@ -33,6 +35,11 @@ export const queueItemState = pgEnum("queue_item_state", [
 ]);
 export const matchStatus = pgEnum("match_status", ["matched", "unavailable"]);
 export const matchMethod = pgEnum("match_method", ["source", "isrc", "search"]);
+export const sourceEvidence = pgEnum("source_evidence", [
+  "inferred",
+  "exact",
+  "declared",
+]);
 export const playbackStatus = pgEnum("playback_status", [
   "idle",
   "playing",
@@ -121,11 +128,40 @@ export const track = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
-    index("track_isrc_idx").on(table.isrc),
+    uniqueIndex("track_isrc_idx").on(table.isrc),
     uniqueIndex("track_source_provider_id_idx").on(
       table.sourceProvider,
       table.sourceId
     ),
+  ]
+);
+
+// Unlike the playback cache, retain every source and exact lookup, including
+// alternate IDs for the same recording and metadata for each storefront.
+export const trackSource = pgTable(
+  "track_source",
+  {
+    id: text("id").primaryKey(),
+    trackId: text("track_id")
+      .notNull()
+      .references(() => track.id, { onDelete: "cascade" }),
+    provider: provider("provider").notNull(),
+    providerTrackId: text("provider_track_id").notNull(),
+    storefront: text("storefront").default("").notNull(),
+    evidence: sourceEvidence("evidence").notNull(),
+    title: text("title").notNull(),
+    artist: text("artist").notNull(),
+    album: text("album"),
+    artworkUrl: text("artwork_url"),
+    durationMs: integer("duration_ms").notNull(),
+  },
+  (table) => [
+    unique("track_source_catalog_key").on(
+      table.provider,
+      table.providerTrackId,
+      table.storefront
+    ),
+    unique("track_source_recording_key").on(table.trackId, table.id),
   ]
 );
 
@@ -166,6 +202,7 @@ export const queueItem = pgTable(
     trackId: text("track_id")
       .notNull()
       .references(() => track.id, { onDelete: "restrict" }),
+    trackSourceId: text("track_source_id").notNull(),
     addedByMemberId: text("added_by_member_id").references(() => jamMember.id, {
       onDelete: "set null",
     }),
@@ -175,6 +212,14 @@ export const queueItem = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
+    // A correction follows this source's occurrences, not the entire jam
+    // or other sources that happen to share the same recording today.
+    foreignKey({
+      name: "queue_item_track_source_fkey",
+      columns: [table.trackId, table.trackSourceId],
+      foreignColumns: [trackSource.trackId, trackSource.id],
+    }).onUpdate("cascade"),
+    index("queue_item_track_source_idx").on(table.trackId, table.trackSourceId),
     index("queue_item_jam_state_position_idx").on(
       table.jamId,
       table.state,

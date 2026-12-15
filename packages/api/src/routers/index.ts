@@ -1,19 +1,46 @@
 import type { RouterClient } from "@orpc/server";
 
 import { protectedProcedure, publicProcedure } from "../index";
+import { createMatching } from "../jam/queue-store";
+import { createResolver } from "../jam/track-resolver";
+import { createCatalogRouter } from "./catalog";
 import { configRouter } from "./config";
 import { jamRouter } from "./jam";
 import { providersRouter } from "./providers";
+import { createQueueRouter } from "./queue";
 
-export const appRouter = {
-  config: configRouter,
-  jam: jamRouter,
-  providers: providersRouter,
-  healthCheck: publicProcedure.handler(() => "OK"),
-  privateData: protectedProcedure.handler(({ context }) => ({
-    message: "This is private",
-    user: context.session?.user,
-  })),
+export const createAppRouter = (resolver = createResolver()) => {
+  const { schedule, drain } = createMatching(resolver);
+  const router = {
+    catalog: createCatalogRouter(resolver),
+    config: configRouter,
+    jam: {
+      ...jamRouter,
+      join: jamRouter.join.use(async ({ context, next }) => {
+        const result = await next();
+        if (result.output.provider) {
+          schedule(context.db, result.output.jamId);
+        }
+        return result;
+      }),
+      setProvider: jamRouter.setProvider.use(async ({ context, next }) => {
+        const result = await next();
+        if (result.output.provider) {
+          schedule(context.db, result.output.jamId);
+        }
+        return result;
+      }),
+    },
+    providers: providersRouter,
+    queue: createQueueRouter(resolver, schedule),
+    healthCheck: publicProcedure.handler(() => "OK"),
+    privateData: protectedProcedure.handler(({ context }) => ({
+      message: "This is private",
+      user: context.session?.user,
+    })),
+  };
+  return { router, drain };
 };
+export const { router: appRouter } = createAppRouter();
 export type AppRouter = typeof appRouter;
 export type AppRouterClient = RouterClient<typeof appRouter>;
