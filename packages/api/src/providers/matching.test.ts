@@ -68,6 +68,41 @@ test("selects the highest score, retaining provider metadata", () => {
   );
 });
 
+test("candidat inéligible listé en premier ne masque pas un candidat éligible", () => {
+  const late = { ...original, durationMs: original.durationMs + 3001 };
+  const eligible = { ...original, title: "Sky" };
+  expect(pickBest(original, [late, eligible])).toBe(eligible);
+});
+
+test("à score égal, préfère le plus petit écart puis le premier candidat", () => {
+  const source = { ...original, title: "One two three four" };
+  const longer = { ...source, durationMs: source.durationMs + 2500 };
+  const first = { ...source, title: "One two three four five" };
+  const second = { ...source, title: "One two three four six" };
+  expect(pickBest(source, [longer, first, second])).toBe(first);
+});
+
+test("deux scores arrondis identiques restent ordonnés avant le départage", () => {
+  // Both scores round to 0.9861210209633594. The 7 ms candidate wins by
+  // 1 / (25000 × 601001 × 613499), so the closer 6 ms candidate must lose.
+  const words = Array.from({ length: 613_499 }, (_, i) => i.toString(36));
+  const source = { ...original, title: words.slice(0, 596_764).join(" ") };
+  const closer = {
+    ...source,
+    title: words.join(" "),
+    durationMs: source.durationMs + 6,
+  };
+  const better = {
+    ...source,
+    title: words
+      .slice(0, 584_655)
+      .concat(words.slice(596_764, 601_001))
+      .join(" "),
+    durationMs: source.durationMs + 7,
+  };
+  expect(pickBest(source, [closer, better])?.durationMs).toBe(180_007);
+});
+
 test("returns null without candidates", () => {
   expect(pickBest(original, [])).toBeNull();
 });
