@@ -11,12 +11,10 @@ import { z } from "zod";
 import { protectedProcedure, publicProcedure } from "../index";
 import {
   createJam,
-  getJam,
   inviteJamId,
   joinJam,
   listMine,
   previewInvite,
-  regenerateInvite,
   setProvider,
 } from "../jam/jam-store";
 
@@ -90,7 +88,7 @@ export const jamRouter = {
   get: protectedProcedure
     .input(byId)
     .handler(({ context, input }) =>
-      getJam(context.db, context.session.user.id, input.jamId)
+      context.runtime.get(input.jamId, context.session.user.id)
     ),
 
   previewInvite: publicProcedure
@@ -136,6 +134,6 @@ export const jamRouter = {
   regenerateInvite: protectedProcedure
     .input(byId)
     .handler(({ context, input }) =>
-      regenerateInvite(context.db, context.session.user.id, input.jamId)
+      context.runtime.regenerateInvite(input.jamId, context.session.user.id)
     ),
 };

@@ -3,6 +3,7 @@ import { createRouterClient } from "@orpc/server";
 import type { Database } from "@unisson/db";
 import { user } from "@unisson/db/schema/auth";
 import { providerLink } from "@unisson/db/schema/unisson";
+import type { RoomState } from "@unisson/sync/authority";
 import { FakeClock } from "@unisson/sync/testing";
 import { createJamRuntime } from "../jam/runtime";
 import { createResolver } from "../jam/track-resolver";
@@ -46,12 +47,17 @@ export const play = (jamId: string) =>
     expect: { playbackRev: 0, currentItemId: null },
   }) as const;
 
-export const fakeRuntime = (db: Database, start = 1_000_000) => {
+export const fakeRuntime = (
+  db: Database,
+  start = 1_000_000,
+  onPlayback?: (state: RoomState) => void
+) => {
   const clock = FakeClock();
   clock.advanceTo(start);
   const runtime = createJamRuntime({
     db,
     clock,
+    onPlayback,
     scheduler: {
       setTimeout: (run, delay) => {
         const timer = new AbortController();
@@ -70,9 +76,13 @@ export const fakeRuntime = (db: Database, start = 1_000_000) => {
   return { runtime, clock };
 };
 
-export const liveRoom = async (db: Database, spotifyEnabled = true) => {
+export const liveRoom = async (
+  db: Database,
+  spotifyEnabled = true,
+  onPlayback?: (state: RoomState) => void
+) => {
   await truncateAll(db);
-  const { runtime, clock } = fakeRuntime(db);
+  const { runtime, clock } = fakeRuntime(db, undefined, onPlayback);
   const urls: URL[] = [];
   const overrides = new Map<
     string,

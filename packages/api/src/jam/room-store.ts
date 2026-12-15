@@ -78,7 +78,9 @@ export const loadRoom = async (
     .where(present(jamId))
     .orderBy(jamMember.joinOrdinal);
   const members = people.map((person): RoomMember => {
-    const prior = previous?.members.find((m) => m.id === person.id);
+    const prior = previous?.members.find(
+      (m) => m.id === person.id && m.joinOrdinal === person.joinOrdinal
+    );
     if (prior && prior.provider === person.provider) {
       return { ...prior, ...person };
     }
@@ -86,11 +88,12 @@ export const loadRoom = async (
       ...person,
       sync: person.follow === "diverged" ? "diverged" : "inactive",
       syncReason: null,
-      // Only boot starts a grace period. A roster insertion has no presence,
-      // and changing provider can end but never extend a Spotify observation.
-      activeUntilMs: previous
-        ? Math.min(prior?.activeUntilMs ?? Number.NEGATIVE_INFINITY, now)
-        : now,
+      // A host assigned by the vacant-room join transaction starts its
+      // grace at succession. Ordinary roster changes confer no activity.
+      activeUntilMs:
+        !previous || (!prior && person.id === room.hostMemberId)
+          ? now
+          : Math.min(prior?.activeUntilMs ?? Number.NEGATIVE_INFINITY, now),
       openStreams: prior?.openStreams ?? 0,
     };
   });

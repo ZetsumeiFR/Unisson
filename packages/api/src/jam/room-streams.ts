@@ -11,6 +11,7 @@ interface Subscriber {
   displaced: boolean;
   id: string;
   memberId: string;
+  retire: () => boolean;
   sessionId: string;
   userId: string;
 }
@@ -81,6 +82,16 @@ export const createStreams = (db: Database, jamId: string) => {
   const subscribers = new Set<Subscriber>();
   const leases = new Map<string, Subscriber>();
   const displacedSessions = new Map<string, Set<string>>();
+
+  const presence = () => {
+    const counts = new Map<string, number>();
+    for (const { memberId, admittedAt } of subscribers) {
+      if (admittedAt !== undefined) {
+        counts.set(memberId, (counts.get(memberId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  };
 
   const displace = (subscriber: Subscriber) => {
     const { memberId, sessionId } = subscriber;
@@ -160,9 +171,9 @@ export const createStreams = (db: Database, jamId: string) => {
       Array.from(subscribers, async (subscriber) => {
         const { id, memberId, userId } = subscriber;
         if (event.removeMemberIds.includes(memberId)) {
-          subscriber
-            .close()
-            .catch((error) => console.error("Stream removal failed", error));
+          // Leave already removed the member in this serialized turn. Retire
+          // its streams now, before a queued join can reuse the member ID.
+          subscriber.retire();
           return;
         }
         if (subscriber.admittedAt === undefined) {
@@ -213,17 +224,23 @@ export const createStreams = (db: Database, jamId: string) => {
       userId,
       memberId,
       sessionId,
+      retire: () => {
+        if (!subscribers.delete(subscriber)) {
+          return false;
+        }
+        signal?.removeEventListener("abort", abort);
+        controller.abort();
+        closing ??= Promise.resolve();
+        if (leases.get(memberId) === subscriber) {
+          leases.delete(memberId);
+        }
+        return subscriber.admittedAt !== undefined;
+      },
       close: () => {
         if (!closing) {
           signal?.removeEventListener("abort", abort);
           controller.abort();
-          closing = disconnect(() => {
-            subscribers.delete(subscriber);
-            if (leases.get(memberId) === subscriber) {
-              leases.delete(memberId);
-            }
-            return subscriber.admittedAt !== undefined;
-          });
+          closing = disconnect(subscriber.retire);
         }
         return closing;
       },
@@ -270,6 +287,7 @@ export const createStreams = (db: Database, jamId: string) => {
 
   return {
     open,
+    presence,
     publish,
     publishPresence,
     view: (userId: string) => view(db, jamId, userId),

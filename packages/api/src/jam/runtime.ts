@@ -8,7 +8,7 @@ import type {
   SyncReport,
   TransportCommand,
 } from "@unisson/sync/protocol";
-import { endJam, getJam, leaveJam } from "./jam-store";
+import { endJam, getJam, leaveJam, regenerateInvite } from "./jam-store";
 import { loadRoom, persistRoom, playingRooms } from "./room-store";
 import { createStreams } from "./room-streams";
 
@@ -56,7 +56,22 @@ export const createJamRuntime = <Handle>({
   onAdvance = () => undefined,
 }: Options<Handle>) => {
   const rooms = new Map<string, Room>();
-  const run = createExecutor();
+  const serialize = createExecutor();
+  const run = <T>(jamId: string, work: () => Promise<T>) =>
+    serialize(jamId, () => {
+      const room = rooms.get(jamId);
+      if (room) {
+        const counts = room.streams.presence();
+        room.state = {
+          ...room.state,
+          members: room.state.members.map((member) => ({
+            ...member,
+            openStreams: counts.get(member.id) ?? 0,
+          })),
+        };
+      }
+      return work();
+    });
   // Session deletion must also close streams still awaiting their first DB read.
   const sessionTurn = createExecutor();
   const now = () => Math.floor(clock.now());
@@ -151,14 +166,23 @@ export const createJamRuntime = <Handle>({
     await Promise.all(active.map(({ id }) => run(id, () => ready(id))));
   };
 
-  // HTTP catalogue work stays outside the executor. Only admission and
-  // publication share the critical section with natural playback boundaries.
-  const mutate = <T>(jamId: string, write: () => Promise<T>) =>
+  // DB-backed permission checks must see the same election as transport.
+  const afterDeadlines = <T>(
+    jamId: string,
+    work: (room: Room | undefined) => Promise<T>
+  ) =>
     run(jamId, async () => {
       const room = rooms.get(jamId);
       if (room) {
         await apply(room, fastForward(room.state, now()));
       }
+      return work(room);
+    });
+
+  // HTTP catalogue work stays outside the executor. Only admission and
+  // publication share the critical section with natural playback boundaries.
+  const mutate = <T>(jamId: string, write: () => Promise<T>) =>
+    afterDeadlines(jamId, async (room) => {
       const result = await write();
       if (room) {
         const fresh = await loadRoom(db, jamId, now(), room.state);
@@ -255,11 +279,7 @@ export const createJamRuntime = <Handle>({
     });
 
   const end = (jamId: string, userId: string) =>
-    run(jamId, async () => {
-      const room = rooms.get(jamId);
-      if (room) {
-        await apply(room, fastForward(room.state, now()));
-      }
+    afterDeadlines(jamId, async (room) => {
       const result = await endJam(db, userId, jamId);
       room?.cancel?.();
       rooms.delete(jamId);
@@ -335,7 +355,7 @@ export const createJamRuntime = <Handle>({
             {
               op: "presence",
               memberId,
-              openStreams: current.openStreams - 1,
+              openStreams: room.streams.presence().get(memberId) ?? 0,
             },
             at
           )
@@ -430,6 +450,10 @@ export const createJamRuntime = <Handle>({
   return {
     command,
     end,
+    get: (jamId: string, userId: string) =>
+      afterDeadlines(jamId, () => getJam(db, userId, jamId)),
+    regenerateInvite: (jamId: string, userId: string) =>
+      afterDeadlines(jamId, () => regenerateInvite(db, userId, jamId)),
     leave,
     mutate,
     onMatchesResolved,
