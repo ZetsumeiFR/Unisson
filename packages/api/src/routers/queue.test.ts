@@ -41,11 +41,15 @@ const apple = createAppleCatalog({
 });
 let db: Awaited<ReturnType<typeof createTestDb>>;
 let app: ReturnType<typeof createAppRouter>;
+let youtube: ReturnType<typeof createBudgetedYouTube>;
 let clock: number;
 const now = () => clock;
 const urls: URL[] = [];
 const overrides = new Map<string, (url: URL) => Response | Promise<Response>>();
 const resolved: string[] = [];
+let onPublication:
+  | ((jamId: string, trackId: string) => Promise<void>)
+  | undefined;
 const client = (userId = "host") =>
   createRouterClient(app.router, { context: testContext({ db, userId }) });
 const source = { provider: "spotify", id: "sp1" } as const;
@@ -125,13 +129,15 @@ beforeEach(async () => {
   urls.length = 0;
   overrides.clear();
   resolved.length = 0;
+  onPublication = undefined;
   clock = Date.parse("2026-07-02T06:59:59Z");
+  youtube = createBudgetedYouTube("key", now);
   app = createAppRouter(
     createResolver({
       now,
       catalogs: {
         apple,
-        youtube: createBudgetedYouTube("key", now),
+        youtube,
         spotify: createSpotifyCatalog({
           SPOTIFY_ACCOUNTS_BASE_URL: "https://accounts.test",
           SPOTIFY_API_BASE_URL: "https://api.test",
@@ -142,6 +148,7 @@ beforeEach(async () => {
       },
       onMatchesResolved: (jamId, trackId) => {
         resolved.push(`${jamId}:${trackId}`);
+        return onPublication?.(jamId, trackId);
       },
     })
   );
@@ -1067,6 +1074,102 @@ test.each(["exact", "text"])(
   }
 );
 
+test.each(["matched", "unavailable", "provider failure"])(
+  "Probe M: notify each jam once after both Apple storefronts settle (US %s)",
+  async (outcome) => {
+    const { id: jamId, inviteCode: code } = await room();
+    const audience = [jamId];
+    if (outcome !== "matched") {
+      const other = await room();
+      await client().queue.add({ jamId: other.id, source });
+      await app.drain();
+      audience.push(other.id);
+    }
+    await db.insert(providerLink).values({
+      id: "us",
+      userId: "guest",
+      provider: "apple_music",
+      status: "linked",
+      appleStorefront: "us",
+    });
+    const fr = client("apple");
+    const us = client("guest");
+    await fr.jam.join({ code, provider: "apple_music" });
+    await us.jam.join({ code, provider: "apple_music" });
+    await app.drain();
+    overrides.set("/v1/catalog/us/songs", () => {
+      if (outcome === "provider failure") {
+        return new Response(null, { status: 503 });
+      }
+      if (outcome === "unavailable") {
+        return Response.json({ data: [] });
+      }
+      return Response.json({
+        data: songs.data.map(({ attributes }) => ({
+          id: "american",
+          attributes: {
+            ...attributes,
+            name: "USA title",
+            artwork: { url: "https://us.test/cover" },
+          },
+        })),
+      });
+    });
+    overrides.set("/v1/catalog/us/search", () =>
+      Response.json({ results: {} })
+    );
+    const snapshot = async () => ({
+      fr: await fr.queue.list({ jamId }),
+      us: await us.queue.list({ jamId }),
+      lookups: urls
+        .filter((url) => url.searchParams.has("filter[isrc]"))
+        .map((url) => url.pathname)
+        .sort(),
+    });
+    const entered =
+      Promise.withResolvers<Awaited<ReturnType<typeof snapshot>>>();
+    const release = Promise.withResolvers<void>();
+    onPublication = async (changedJam) => {
+      if (changedJam === jamId) {
+        entered.resolve(await snapshot());
+        await release.promise;
+      }
+    };
+    try {
+      await client().queue.add({ jamId, source });
+      const views = await entered.promise;
+      expect(views.lookups).toEqual([
+        "/v1/catalog/fr/songs",
+        "/v1/catalog/us/songs",
+      ]);
+      expect(views.fr).toMatchObject({
+        version: 1,
+        upcoming: [{ providerTrackId: "apple1" }],
+      });
+      const expected =
+        outcome === "matched"
+          ? {
+              providerTrackId: "american",
+              title: "USA title",
+              artworkUrl: "https://us.test/cover",
+            }
+          : { unavailable: true };
+      expect(views.us).toMatchObject({ version: 1, upcoming: [expected] });
+    } finally {
+      release.resolve();
+    }
+    await app.drain();
+    const [recording] = await db.select().from(track);
+    expect(resolved.toSorted()).toEqual(
+      audience.map((id) => `${id}:${recording?.id}`).sort()
+    );
+    resolved.length = 0;
+    await fr.jam.setProvider({ jamId, provider: "apple_music" });
+    await app.drain();
+    expect(resolved).toEqual([]);
+  }
+);
+
 test.each(["leave", "remove", "switch", "end", "reorder", "second listener"])(
   "Probe H: delayed Apple lookup rechecks YouTube eligibility after %s",
   async (change) => {
@@ -1145,10 +1248,336 @@ const exhausted = {
   code: "YOUTUBE_QUOTA_EXHAUSTED",
   message: "Quota YouTube du jour épuisé, réessaie demain.",
 };
+
+const videoRoom = async () => {
+  const { id: jamId, inviteCode: code } = await room();
+  await db.insert(providerLink).values({
+    id: "guest-video",
+    userId: "guest",
+    provider: "youtube_music",
+    status: "linked",
+  });
+  await client("youtube").jam.join({ code, provider: "youtube_music" });
+  await client("guest").jam.join({ code, provider: "youtube_music" });
+  await app.drain();
+  return (userId: string, q: string) =>
+    client(userId).catalog.search({ jamId, q });
+};
+
+const watchSearches = () => {
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const original = youtube.search;
+  let entered = 0;
+  spyOn(youtube, "search").mockImplementation((...args) => {
+    const result = original(...args);
+    entered += 1;
+    if (entered === 1) {
+      first.resolve();
+    } else {
+      second.resolve();
+    }
+    return result;
+  });
+  return { first: first.promise, second: second.promise };
+};
+
+test("Probe K: an exhausted first caller cannot reject a fresh user's identical query", async () => {
+  const search = await videoRoom();
+  await Promise.all(
+    Array.from({ length: 15 }, (_, i) => search("youtube", `unique${i}`))
+  );
+  const entered = watchSearches();
+  const lock = await db.$client.connect();
+  const startSearches = async () => {
+    await lock.query("BEGIN");
+    await lock.query(
+      "SELECT * FROM api_quota_usage WHERE key='youtube:search' FOR UPDATE"
+    );
+    const owner = search("youtube", "video");
+    await entered.first;
+    const guest = search("guest", "video");
+    await entered.second;
+    return { owner, guest };
+  };
+  const { owner, guest } = await startSearches().finally(async () => {
+    await lock.query("ROLLBACK");
+    lock.release();
+  });
+  const results = await Promise.allSettled([owner, guest]);
+  expect(results).toMatchObject([
+    { status: "rejected", reason: exhausted },
+    { status: "fulfilled", value: [{ id: "video1" }] },
+  ]);
+  expect(searches()).toHaveLength(16);
+  expect(
+    await db.select().from(apiQuotaUsage).orderBy(apiQuotaUsage.key)
+  ).toEqual([
+    { day: "2026-07-01", key: "youtube:search", count: 16 },
+    { day: "2026-07-01", key: "youtube:search:guest", count: 1 },
+    { day: "2026-07-01", key: "youtube:search:youtube", count: 15 },
+  ]);
+});
+
+test.each(["personal", "global", "available"])(
+  "Probe K: a caller joining an authorized fetch gets independent %s admission",
+  async (budget) => {
+    const search = await videoRoom();
+    if (budget === "personal") {
+      await db.insert(apiQuotaUsage).values([
+        { day: "2026-07-01", key: "youtube:search", count: 15 },
+        { day: "2026-07-01", key: "youtube:search:youtube", count: 15 },
+      ]);
+    }
+    if (budget === "global") {
+      await db
+        .insert(apiQuotaUsage)
+        .values({ day: "2026-07-01", key: "youtube:search", count: 39 });
+    }
+    const entered = watchSearches();
+    const response = hold("/youtube/v3/search", reply);
+    const first = search("guest", "video");
+    await response.started;
+    const results = Promise.allSettled([first, search("youtube", "video")]);
+    try {
+      await entered.second;
+    } finally {
+      response.release();
+    }
+    const success = { status: "fulfilled", value: [{ id: "video1" }] };
+    expect(await results).toMatchObject([
+      success,
+      budget === "available"
+        ? success
+        : { status: "rejected", reason: exhausted },
+    ]);
+    expect(searches()).toHaveLength(1);
+    const initial = { personal: 15, global: 39, available: 0 };
+    expect(await db.select().from(apiQuotaUsage)).toContainEqual({
+      key: "youtube:search",
+      day: "2026-07-01",
+      count: initial[budget] + 1,
+    });
+  }
+);
+
 const denyYouTube = (reason: string) =>
   overrides.set("/youtube/v3/search", () =>
     Response.json({ error: { errors: [{ reason }] } }, { status: 403 })
   );
+
+const pacificMidnight = Date.parse("2026-07-02T07:00:00Z");
+
+test("Probes K/L: today's eligible waiter does not inherit yesterday's upstream quota denial", async () => {
+  const search = await videoRoom();
+  const entered = watchSearches();
+  const old = hold("/youtube/v3/search", () =>
+    Response.json(
+      { error: { errors: [{ reason: "quotaExceeded" }] } },
+      { status: 403 }
+    )
+  );
+  const first = search("youtube", "video");
+  await old.started;
+  clock = pacificMidnight;
+  overrides.clear();
+  const results = Promise.allSettled([first, search("guest", "video")]);
+  try {
+    await entered.second;
+  } finally {
+    old.release();
+  }
+  expect(await results).toMatchObject([
+    { status: "rejected", reason: exhausted },
+    { status: "fulfilled", value: [{ id: "video1" }] },
+  ]);
+  expect(searches()).toHaveLength(2);
+  expect(
+    await db
+      .select()
+      .from(apiQuotaUsage)
+      .orderBy(apiQuotaUsage.day, apiQuotaUsage.key)
+  ).toEqual([
+    { day: "2026-07-01", key: "youtube:search", count: 1 },
+    { day: "2026-07-01", key: "youtube:search:youtube", count: 1 },
+    { day: "2026-07-02", key: "youtube:search", count: 1 },
+    { day: "2026-07-02", key: "youtube:search:guest", count: 1 },
+  ]);
+});
+
+// Advance the injected clock only once PostgreSQL confirms a real waiter.
+const crossMidnightAtDebit = async <T>(
+  lockStatement: string,
+  start: () => Promise<T>
+) => {
+  const blocker = await db.$client.connect();
+  let work: Promise<T>;
+  try {
+    await blocker.query("BEGIN");
+    await blocker.query(lockStatement);
+    clock = pacificMidnight - 1;
+    work = start();
+    const deadline = performance.now() + 2000;
+    const waitForDebit = async (): Promise<void> => {
+      const { rows } = await blocker.query<{ waiting: boolean }>(`
+        SELECT EXISTS (
+          SELECT 1 FROM pg_locks WHERE NOT granted
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        ) AS waiting
+      `);
+      if (rows[0]?.waiting) {
+        return;
+      }
+      if (performance.now() >= deadline) {
+        throw new Error("No quota reservation reached the held lock");
+      }
+      await waitForDebit();
+    };
+    await waitForDebit();
+    clock = pacificMidnight;
+  } finally {
+    await blocker.query("ROLLBACK");
+    blocker.release();
+  }
+  return work;
+};
+
+test.each(["empty", "exhausted"])(
+  "Probe L: an interactive debit delayed across midnight uses the new day's 15 slots (%s previous day)",
+  async (previousDay) => {
+    const search = await videoRoom();
+    const old = [
+      { day: "2026-07-01", key: "youtube:search", count: 40 },
+      { day: "2026-07-01", key: "youtube:search:youtube", count: 15 },
+    ];
+    if (previousDay === "exhausted") {
+      await db.insert(apiQuotaUsage).values(old);
+    }
+    const dispatchTimes: number[] = [];
+    overrides.set("/youtube/v3/search", (url) => {
+      dispatchTimes.push(clock);
+      return reply(url);
+    });
+    await crossMidnightAtDebit(
+      "LOCK TABLE api_quota_usage IN ACCESS EXCLUSIVE MODE",
+      () => search("youtube", "edge")
+    );
+    const next = await Promise.allSettled(
+      Array.from({ length: 15 }, (_, i) => search("youtube", `after${i}`))
+    );
+    expect(next.filter((result) => result.status === "rejected")).toMatchObject(
+      [{ reason: exhausted }]
+    );
+    expect(dispatchTimes).toEqual(
+      Array.from({ length: 15 }, () => pacificMidnight)
+    );
+    expect(
+      await db
+        .select()
+        .from(apiQuotaUsage)
+        .orderBy(apiQuotaUsage.day, apiQuotaUsage.key)
+    ).toEqual([
+      ...(previousDay === "exhausted" ? old : []),
+      { day: "2026-07-02", key: "youtube:search", count: 15 },
+      { day: "2026-07-02", key: "youtube:search:youtube", count: 15 },
+    ]);
+  }
+);
+
+test("Probe L: a locked last matching debit cannot fund a sixty-first search after midnight", async () => {
+  const { id: jamId, inviteCode: code } = await room();
+  await client("youtube").jam.join({ code, provider: "youtube_music" });
+  await app.drain();
+  await db
+    .insert(apiQuotaUsage)
+    .values({ day: "2026-07-01", key: "youtube:match", count: 59 });
+  const dispatchTimes: number[] = [];
+  overrides.set("/youtube/v3/search", (url) => {
+    dispatchTimes.push(clock);
+    return reply(url);
+  });
+  const { queue } = client();
+  const add = (n: number) =>
+    queue.add({ jamId, source: { ...source, id: `sp${n}` } });
+  const first = await crossMidnightAtDebit(
+    "SELECT * FROM api_quota_usage WHERE key='youtube:match' FOR UPDATE",
+    () => add(1)
+  );
+  const rotate = async (item: typeof first, next: number): Promise<void> => {
+    await app.drain();
+    if (next > 62) {
+      return;
+    }
+    if (!item.itemId) {
+      throw new Error("Missing rotation occurrence");
+    }
+    await queue.remove({ jamId, itemId: item.itemId, qv: item.version });
+    await rotate(await add(next), next + 1);
+  };
+  await rotate(first, 2);
+  expect(dispatchTimes).toEqual(
+    Array.from({ length: 60 }, () => pacificMidnight)
+  );
+  expect(
+    await db.select().from(apiQuotaUsage).orderBy(apiQuotaUsage.day)
+  ).toEqual([
+    { day: "2026-07-01", key: "youtube:match", count: 59 },
+    { day: "2026-07-02", key: "youtube:match", count: 60 },
+  ]);
+});
+
+test.each(["forbidden", "quotaExceeded"])(
+  "Probe L: a late %s response settles only its dispatch day",
+  async (reason) => {
+    const search = await videoRoom();
+    const old = hold("/youtube/v3/search", () =>
+      Response.json({ error: { errors: [{ reason }] } }, { status: 403 })
+    );
+    const earlier = search("youtube", "old query");
+    try {
+      await old.started;
+      clock = pacificMidnight;
+      if (reason === "quotaExceeded") {
+        denyYouTube(reason);
+        await expect(search("youtube", "new denial")).rejects.toMatchObject(
+          exhausted
+        );
+      } else {
+        overrides.clear();
+        await search("youtube", "new success");
+      }
+    } finally {
+      old.release();
+    }
+    const denial =
+      reason === "quotaExceeded" ? exhausted : { code: "YOUTUBE_UNAVAILABLE" };
+    await expect(earlier).rejects.toMatchObject(denial);
+    overrides.clear();
+    if (reason === "quotaExceeded") {
+      await expect(search("guest", "still blocked")).rejects.toMatchObject(
+        exhausted
+      );
+    }
+    expect(searches()).toHaveLength(2);
+    const oldCounts =
+      reason === "quotaExceeded"
+        ? [
+            { day: "2026-07-01", key: "youtube:search", count: 1 },
+            { day: "2026-07-01", key: "youtube:search:youtube", count: 1 },
+          ]
+        : [];
+    expect(
+      await db
+        .select()
+        .from(apiQuotaUsage)
+        .orderBy(apiQuotaUsage.day, apiQuotaUsage.key)
+    ).toEqual([
+      ...oldCounts,
+      { day: "2026-07-02", key: "youtube:search", count: 1 },
+      { day: "2026-07-02", key: "youtube:search:youtube", count: 1 },
+    ]);
+  }
+);
 
 test.each(["keyInvalid", "forbidden", "accessNotConfigured", "unknown"])(
   "YouTube 403 %s refunds reservations and allows immediate retry",

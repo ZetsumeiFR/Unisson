@@ -340,14 +340,9 @@ export const createResolver = ({
       result = { song: null, method: "search" };
       checkedAt = new Date(0);
     }
-    const written = await db.transaction((tx) =>
+    return db.transaction((tx) =>
       persistLookup(tx, recording, need, result, checkedAt, !!cached)
     );
-    if (written) {
-      // This work is shared: fan out once after commit, not once per waiter.
-      await publish(written.changes);
-    }
-    return written;
   };
   const pending = new Map<string, ReturnType<typeof resolveNeed>>();
   const sharedNeed = async (
@@ -361,7 +356,7 @@ export const createResolver = ({
     if (shared) {
       try {
         const result = await shared;
-        // Only the owner schedules the invalidated rooms.
+        // The owning batch publishes and schedules these changes.
         return { id: result?.id ?? trackId, changes: [] };
       } catch (error) {
         if (error instanceof ObsoleteMatch) {
@@ -386,6 +381,7 @@ export const createResolver = ({
   ) => {
     let targetId = trackId;
     const refreshJamIds = new Set<string>();
+    const notifications = new Map<string, MatchChange>();
     // A previous need may have recovered an ISRC or merged this recording.
     const resolveNext = async (index: number): Promise<void> => {
       const need = needs[index];
@@ -396,6 +392,10 @@ export const createResolver = ({
         const result = await sharedNeed(db, jamId, targetId, need);
         targetId = result.id;
         for (const change of result.changes) {
+          notifications.set(
+            JSON.stringify([change.jamId, change.trackId]),
+            change
+          );
           if (change.refresh) {
             refreshJamIds.add(change.jamId);
           }
@@ -408,6 +408,7 @@ export const createResolver = ({
       return resolveNext(index + 1);
     };
     await resolveNext(0);
+    await publish([...notifications.values()]);
     return refreshJamIds;
   };
   return { search, resolveTrack, ensureMatches, publish };

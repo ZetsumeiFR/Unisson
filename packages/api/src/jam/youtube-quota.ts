@@ -1,7 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import type { Database } from "@unisson/db";
 import { apiQuotaUsage } from "@unisson/db/schema/unisson";
-import { sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   createYouTubeCatalog,
   YouTubeForbidden,
@@ -9,6 +9,10 @@ import {
 import { needsYouTube } from "./match-needs";
 
 type Spend = { userId: string } | { jamId: string; trackId: string };
+interface Reservation {
+  readonly day: string;
+  readonly spend: Spend;
+}
 export class ObsoleteMatch extends Error {}
 
 const pacific = new Intl.DateTimeFormat("sv-SE", {
@@ -19,10 +23,17 @@ const exhausted = () =>
     status: 429,
     message: "Quota YouTube du jour épuisé, réessaie demain.",
   });
+const isExhausted = (error: unknown) =>
+  error instanceof ORPCError && error.code === "YOUTUBE_QUOTA_EXHAUSTED";
+
+const interactive = "youtube:search";
+const personal = (userId: string) => `${interactive}:${userId}`;
+const interactiveLimit = 40;
+const personalLimit = 15;
 
 // Increment under the unique-key lock. A rejected user debit also rolls
 // back the global debit, including when two requests race for the last slot.
-const reserve = (db: Database, day: string, spend: Spend) =>
+const reserve = (db: Database, { day, spend }: Reservation) =>
   db.transaction(async (tx) => {
     const debit = async (key: string, limit: number) => {
       const [usage] = await tx
@@ -43,13 +54,13 @@ const reserve = (db: Database, day: string, spend: Spend) =>
       }
       return debit("youtube:match", 60);
     }
-    await debit("youtube:search", 40);
-    await debit(`youtube:search:${spend.userId}`, 15);
+    await debit(interactive, interactiveLimit);
+    await debit(personal(spend.userId), personalLimit);
   });
 
 // Refund the original Pacific day, in the same lock order as reserve, without
 // holding the quota transaction open while waiting for Google.
-const refund = (db: Database, day: string, userId?: string) =>
+const refund = (db: Database, { day, spend }: Reservation) =>
   db.transaction(async (tx) => {
     const credit = async (key: string) => {
       await tx.execute(sql`
@@ -60,11 +71,11 @@ const refund = (db: Database, day: string, userId?: string) =>
         delete from ${apiQuotaUsage} where day = ${day} and key = ${key} and count = 0
       `);
     };
-    if (userId === undefined) {
+    if ("jamId" in spend) {
       return credit("youtube:match");
     }
-    await credit("youtube:search");
-    await credit(`youtube:search:${userId}`);
+    await credit(interactive);
+    await credit(personal(spend.userId));
   });
 
 const quotaReasons = new Set([
@@ -74,19 +85,23 @@ const quotaReasons = new Set([
 ]);
 const dayMs = 86_400_000;
 
-export const createBudgetedYouTube = (key: string, now: () => number) => {
-  const youtube = createYouTubeCatalog(key);
+export const createBudgetedYouTube = (apiKey: string, now: () => number) => {
+  const youtube = createYouTubeCatalog(apiKey);
   type Results = Awaited<ReturnType<typeof youtube.search>>;
+  interface Flight {
+    day: string;
+    response: Promise<Results>;
+  }
   const cache = new Map<string, { expires: number; items: Results }>();
-  const pending = new Map<string, Promise<Results>>();
+  const pending = new Map<string, Promise<Flight | null>>();
+  const today = () => pacific.format(now());
   let blockedDay: string | undefined;
 
-  const request = async (db: Database, query: string, spend: Spend) => {
-    const day = pacific.format(now());
-    if (day === blockedDay) {
-      throw exhausted();
-    }
-    await reserve(db, day, spend);
+  const dispatch = async (
+    db: Database,
+    query: string,
+    reservation: Reservation
+  ) => {
     try {
       return await youtube.search(query);
     } catch (error) {
@@ -94,12 +109,14 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
         throw error;
       }
       if (error.reasons.some((reason) => quotaReasons.has(reason))) {
-        blockedDay = day;
+        if (reservation.day === today()) {
+          blockedDay = reservation.day;
+        }
         throw exhausted();
       }
       // videos.list is only reached after search.list consumed its debit.
       if (error.endpoint === "search") {
-        await refund(db, day, "userId" in spend ? spend.userId : undefined);
+        await refund(db, reservation);
       }
       throw new ORPCError("YOUTUBE_UNAVAILABLE", {
         cause: error,
@@ -108,6 +125,58 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
       });
     }
   };
+  const request = async (
+    db: Database,
+    query: string,
+    spend: Spend
+  ): Promise<Flight> => {
+    const reservation = { day: today(), spend };
+    if (reservation.day === blockedDay) {
+      throw exhausted();
+    }
+    try {
+      await reserve(db, reservation);
+    } catch (error) {
+      if (isExhausted(error) && reservation.day !== today()) {
+        return request(db, query, spend);
+      }
+      throw error;
+    }
+    // The transaction may have waited on a quota or room lock. No HTTP call
+    // has started: release a stale reservation and admit on the dispatch day.
+    if (reservation.day !== today() || reservation.day === blockedDay) {
+      await refund(db, reservation);
+      return request(db, query, spend);
+    }
+    return { day: reservation.day, response: dispatch(db, query, reservation) };
+  };
+  // Joining a live fetch costs no additional search.list call. It still
+  // requires headroom in the global and this caller's personal budget.
+  const admitShared = async (db: Database, userId: string): Promise<string> => {
+    const day = today();
+    const usage = await db
+      .select()
+      .from(apiQuotaUsage)
+      .where(
+        and(
+          eq(apiQuotaUsage.day, day),
+          inArray(apiQuotaUsage.key, [interactive, personal(userId)])
+        )
+      );
+    if (day !== today()) {
+      return admitShared(db, userId);
+    }
+    if (
+      day === blockedDay ||
+      usage.some(
+        ({ key, count }) =>
+          count >= (key === interactive ? interactiveLimit : personalLimit)
+      )
+    ) {
+      throw exhausted();
+    }
+    return day;
+  };
   const prune = () => {
     for (const [query, entry] of cache) {
       if (entry.expires <= now()) {
@@ -115,7 +184,11 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
       }
     }
   };
-  const search = async (db: Database, query: string, userId: string) => {
+  const search = async (
+    db: Database,
+    query: string,
+    userId: string
+  ): Promise<Results> => {
     prune();
     const cached = cache.get(query);
     if (cached) {
@@ -123,16 +196,33 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
     }
     const active = pending.get(query);
     if (active) {
-      return active;
+      const flight = await active;
+      if (!flight) {
+        return search(db, query, userId);
+      }
+      const admittedDay = await admitShared(db, userId);
+      try {
+        return await flight.response;
+      } catch (error) {
+        if (isExhausted(error) && flight.day !== admittedDay) {
+          return search(db, query, userId);
+        }
+        throw error;
+      }
     }
-    const work = request(db, query, { userId });
-    pending.set(query, work);
+    // Share only the authorized HTTP response. A denied reservation belongs
+    // solely to its caller; the next waiter must attempt its own admission.
+    const started = Promise.withResolvers<Flight | null>();
+    pending.set(query, started.promise);
     try {
-      const items = await work;
+      const flight = await request(db, query, { userId });
+      started.resolve(flight);
+      const items = await flight.response;
       cache.set(query, { items, expires: now() + dayMs });
       return items;
     } finally {
       pending.delete(query);
+      started.resolve(null);
     }
   };
   const getVideo = (id: string) => {
@@ -148,7 +238,11 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
   return {
     search,
     getVideo,
-    match: (db: Database, query: string, jamId: string, trackId: string) =>
-      request(db, query, { jamId, trackId }),
+    match: async (
+      db: Database,
+      query: string,
+      jamId: string,
+      trackId: string
+    ) => (await request(db, query, { jamId, trackId })).response,
   };
 };
