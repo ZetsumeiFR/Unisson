@@ -6,15 +6,16 @@ import type {
   CompanionState,
   CompanionTransport,
 } from "./transport";
-import {
-  COMPANION_REALTIME_NAMESPACE,
-  createCompanionTransport,
-} from "./transport";
+import { createCompanionTransport } from "./transport";
 
 const TOKEN = "a1b2c3d4";
 const SIGNAL_TIMEOUT_MS = 2000;
 const FAST_RECONNECT_MS = 10;
 const RATE_LIMIT_RETRY_SECONDS = 5;
+// The wire contract of ytmdesktop/ytmdesktop@76c2f49, written out here so a
+// change to the transport's own constants cannot pass unnoticed.
+const REALTIME_NAMESPACE = "/api/v1/realtime";
+const KNOWN_COMMANDS = new Set(["playPause", "seekTo"]);
 // Engine.IO v4 / Socket.IO v5 framing, as spoken by the Companion Server.
 const ENGINE_OPEN = `0${JSON.stringify({
   sid: "engine",
@@ -23,10 +24,10 @@ const ENGINE_OPEN = `0${JSON.stringify({
   pingTimeout: 20_000,
   maxPayload: 1_000_000,
 })}`;
-const NAMESPACE_CONNECT = `40${COMPANION_REALTIME_NAMESPACE},`;
-const NAMESPACE_CONNECT_ERROR = `44${COMPANION_REALTIME_NAMESPACE},`;
-const NAMESPACE_DISCONNECT = `41${COMPANION_REALTIME_NAMESPACE},`;
-const NAMESPACE_EVENT = `42${COMPANION_REALTIME_NAMESPACE},`;
+const NAMESPACE_CONNECT = `40${REALTIME_NAMESPACE},`;
+const NAMESPACE_CONNECT_ERROR = `44${REALTIME_NAMESPACE},`;
+const NAMESPACE_DISCONNECT = `41${REALTIME_NAMESPACE},`;
+const NAMESPACE_EVENT = `42${REALTIME_NAMESPACE},`;
 
 const STATE: CompanionState = {
   player: {
@@ -70,6 +71,11 @@ const createFakeCompanion = () => {
   const sockets = new Set<ServerWebSocket<unknown>>();
   const authorizationHeaders: (string | null)[] = [];
   const handshakeTokens: unknown[] = [];
+  const commands: {
+    body: unknown;
+    contentType: string | null;
+    method: string;
+  }[] = [];
   const connected = createSignal<number>();
   const closed = createSignal<number>();
   let connections = 0;
@@ -93,6 +99,11 @@ const createFakeCompanion = () => {
       }
       if (pathname === "/api/v1/command") {
         const body = (await request.json()) as { command?: string };
+        commands.push({
+          body,
+          contentType: request.headers.get("content-type"),
+          method: request.method,
+        });
         if (body.command === "flood") {
           return Response.json(
             {
@@ -104,6 +115,15 @@ const createFakeCompanion = () => {
               status: 429,
               headers: { "retry-after": String(RATE_LIMIT_RETRY_SECONDS) },
             }
+          );
+        }
+        if (
+          request.method !== "POST" ||
+          !KNOWN_COMMANDS.has(body.command ?? "")
+        ) {
+          return Response.json(
+            { statusCode: 400, code: "BAD_REQUEST", message: "Bad command" },
+            { status: 400 }
           );
         }
         return new Response(null, { status: 204 });
@@ -155,6 +175,7 @@ const createFakeCompanion = () => {
   return {
     origin: `http://127.0.0.1:${server.port}`,
     authorizationHeaders,
+    commands,
     handshakeTokens,
     connected,
     closed,
@@ -205,10 +226,24 @@ test("sends the raw token as Authorization, without Bearer", async () => {
 });
 
 test("posts a JSON command and resolves undefined on 204", async () => {
-  const result = await makeTransport().request("/command", {
+  const sender = makeTransport();
+  const result = await sender.request("/command", {
     body: { command: "playPause" },
   });
   expect(result).toBeUndefined();
+  await sender.request("/command", { body: { command: "seekTo", data: 42 } });
+  expect(fake.commands).toEqual([
+    {
+      body: { command: "playPause" },
+      contentType: "application/json",
+      method: "POST",
+    },
+    {
+      body: { command: "seekTo", data: 42 },
+      contentType: "application/json",
+      method: "POST",
+    },
+  ]);
 });
 
 test("maps 401 to an UNAUTHORIZED CompanionError", async () => {
