@@ -19,14 +19,14 @@ export function ModeToggle() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button size="icon" variant="outline" />}>
-        <Sun className="h-[1.2rem] w-[1.2rem] scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90" />
-        <Moon className="absolute h-[1.2rem] w-[1.2rem] scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0" />
-        <span className="sr-only">Toggle theme</span>
+        <Sun className="h-[1.2rem] w-[1.2rem] rotate-0 opacity-100 transition-[opacity,rotate] motion-reduce:transition-none dark:-rotate-90 dark:opacity-0" />
+        <Moon className="absolute h-[1.2rem] w-[1.2rem] rotate-90 opacity-0 transition-[opacity,rotate] motion-reduce:transition-none dark:rotate-0 dark:opacity-100" />
+        <span className="sr-only">Changer de thème</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onClick={setLightTheme}>Light</DropdownMenuItem>
-        <DropdownMenuItem onClick={setDarkTheme}>Dark</DropdownMenuItem>
-        <DropdownMenuItem onClick={setSystemTheme}>System</DropdownMenuItem>
+        <DropdownMenuItem onClick={setLightTheme}>Clair</DropdownMenuItem>
+        <DropdownMenuItem onClick={setDarkTheme}>Sombre</DropdownMenuItem>
+        <DropdownMenuItem onClick={setSystemTheme}>Système</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
