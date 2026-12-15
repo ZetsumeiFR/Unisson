@@ -60,6 +60,7 @@ type Intent =
       readonly sample: Observation;
     };
 
+const MAX_DRIFT_MS = 1500;
 const bounded = (latency: number) => Math.max(0, Math.min(2000, latency));
 const initial = (caps: Capabilities, timeline: Timeline): State => ({
   history: begin(timeline),
@@ -152,8 +153,13 @@ const acceptBatch = (
   }
   // Identity remains evidence during clock resync, even when a new anchor
   // makes that same sample unusable for drift or command settlement.
-  state.history = observeIdentity(state.history, fresh);
-  return fresh;
+  const { history, accepted } = observeIdentity(
+    state.history,
+    fresh,
+    MAX_DRIFT_MS
+  );
+  state.history = history;
+  return accepted;
 };
 
 const uncertaintyOf = (
@@ -206,7 +212,10 @@ const recordDrift = (
   const accurate = Math.abs(error) + uncertainty <= 1000;
   state.sync = accurate && state.accurate ? "synced" : "syncing";
   state.accurate = accurate;
-  if (Math.abs(error) <= 1500 || sample.measuredAtMs < state.quietUntil) {
+  if (
+    Math.abs(error) <= MAX_DRIFT_MS ||
+    sample.measuredAtMs < state.quietUntil
+  ) {
     state.violation = null;
     return false;
   }
@@ -297,11 +306,14 @@ export const decide = (
       state.corrections = [...state.corrections, nowMs];
     }
     if (command.type === "play" && playback.status !== "idle") {
+      // The EWMA includes time until our next poll. It projects the launch
+      // position but must not extend the provider's expected startup window.
       state.history = played(
         state.history,
         { item: playback.currentItemId, ref: command.ref },
+        command.positionMs,
         nowMs,
-        state.latency
+        bounded(capabilities.initialLatencyMs)
       );
     }
     state.start = null;
