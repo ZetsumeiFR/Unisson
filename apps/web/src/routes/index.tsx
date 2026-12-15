@@ -1,57 +1,22 @@
-import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
-import { orpc } from "@/utils/orpc";
+import { LandingCta } from "@/components/landing/landing-cta";
+import { LandingFaq } from "@/components/landing/landing-faq";
+import { LandingHero } from "@/components/landing/landing-hero";
+import { LandingHowItWorks } from "@/components/landing/landing-how-it-works";
+import { LandingProviders } from "@/components/landing/landing-providers";
+import { MarketingPage } from "@/components/landing/marketing-page";
+
+const LandingRoute = () => (
+  <MarketingPage>
+    <LandingHero />
+    <LandingHowItWorks />
+    <LandingProviders />
+    <LandingFaq />
+    <LandingCta />
+  </MarketingPage>
+);
 
 export const Route = createFileRoute("/")({
-  component: HomeComponent,
+  component: LandingRoute,
 });
-
-const TITLE_TEXT = `
- ██████╗ ███████╗████████╗████████╗███████╗██████╗
- ██╔══██╗██╔════╝╚══██╔══╝╚══██╔══╝██╔════╝██╔══██╗
- ██████╔╝█████╗     ██║      ██║   █████╗  ██████╔╝
- ██╔══██╗██╔══╝     ██║      ██║   ██╔══╝  ██╔══██╗
- ██████╔╝███████╗   ██║      ██║   ███████╗██║  ██║
- ╚═════╝ ╚══════╝   ╚═╝      ╚═╝   ╚══════╝╚═╝  ╚═╝
-
- ████████╗    ███████╗████████╗ █████╗  ██████╗██╗  ██╗
- ╚══██╔══╝    ██╔════╝╚══██╔══╝██╔══██╗██╔════╝██║ ██╔╝
-    ██║       ███████╗   ██║   ███████║██║     █████╔╝
-    ██║       ╚════██║   ██║   ██╔══██║██║     ██╔═██╗
-    ██║       ███████║   ██║   ██║  ██║╚██████╗██║  ██╗
-    ╚═╝       ╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝
- `;
-
-const getApiStatusLabel = (isLoading: boolean, isConnected: boolean) => {
-  if (isLoading) {
-    return "Checking...";
-  }
-  return isConnected ? "Connected" : "Disconnected";
-};
-
-function HomeComponent() {
-  const healthCheck = useQuery(orpc.healthCheck.queryOptions());
-
-  return (
-    <div className="container mx-auto max-w-3xl px-4 py-2">
-      <pre className="overflow-x-auto font-mono text-sm">{TITLE_TEXT}</pre>
-      <div className="grid gap-6">
-        <section className="rounded-lg border p-4">
-          <h2 className="mb-2 font-medium">API Status</h2>
-          <div className="flex items-center gap-2">
-            <div
-              className={`h-2 w-2 rounded-full ${healthCheck.data ? "bg-green-500" : "bg-red-500"}`}
-            />
-            <span className="text-muted-foreground text-sm">
-              {getApiStatusLabel(
-                healthCheck.isLoading,
-                Boolean(healthCheck.data)
-              )}
-            </span>
-          </div>
-        </section>
-      </div>
-    </div>
-  );
-}

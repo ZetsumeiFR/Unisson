@@ -13,6 +13,9 @@ const AUTH_PREFIXES = [
   "/jams",
 ] as const;
 
+/** Public pages that render their own navbar (see `components/landing`). */
+const MARKETING_PATHNAMES: readonly string[] = ["/", "/confidentialite"];
+
 const isShellPathname = (pathname: string): boolean => {
   for (const prefix of AUTH_PREFIXES) {
     if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
@@ -33,7 +36,10 @@ const Header = ({ inShell = false, leading, title }: HeaderProps) => {
     select: (state) => state.location.pathname,
   });
 
-  if (!inShell && isShellPathname(pathname)) {
+  const hasOwnHeader =
+    isShellPathname(pathname) || MARKETING_PATHNAMES.includes(pathname);
+
+  if (!inShell && hasOwnHeader) {
     return null;
   }
 
