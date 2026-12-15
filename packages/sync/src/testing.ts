@@ -59,6 +59,7 @@ export class FakeProvider implements ProviderAdapter {
   #generation = 0;
   #sampleN = 0;
   #lastEffect = 0;
+  #positionCommandAt: number | null = null;
   #origin: "listener" | "follower" | "auto" | null = null;
 
   constructor(
@@ -78,6 +79,7 @@ export class FakeProvider implements ProviderAdapter {
   manualChange(track: Binding, positionMs: number) {
     this.#generation += 1;
     this.#origin = "listener";
+    this.#positionCommandAt = null;
     this.#track = track;
     this.#position = positionMs;
     this.#resume();
@@ -119,6 +121,7 @@ export class FakeProvider implements ProviderAdapter {
       }
       this.#position = 0;
       this.#origin = "auto";
+      this.#positionCommandAt = null;
       this.#resume();
     });
   }
@@ -163,15 +166,15 @@ export class FakeProvider implements ProviderAdapter {
           return;
         }
         if (command.type === "seek") {
-          this.#apply({ ...command, type: "play", ref: expected });
+          this.#apply({ ...command, type: "play", ref: expected }, atMs);
           return;
         }
       }
-      this.#apply(command);
+      this.#apply(command, atMs);
     });
   }
 
-  #apply(command: ProviderCommand) {
+  #apply(command: ProviderCommand, atMs: number) {
     if (command.type === "pause") {
       this.manualPause();
       return;
@@ -185,6 +188,7 @@ export class FakeProvider implements ProviderAdapter {
     if (!this.#track) {
       return;
     }
+    this.#positionCommandAt = atMs;
     this.#position = snapPosition(
       command.positionMs,
       this.capabilities.seekGranularityMs,
@@ -222,6 +226,7 @@ export class FakeProvider implements ProviderAdapter {
     return {
       durationMs,
       origin: this.#origin,
+      positionCommandAt: this.#positionCommandAt,
       track: this.#track,
       positionMs,
       phase,

@@ -11,7 +11,7 @@ import { positionAt } from "./playback";
 import type { Binding } from "./protocol";
 import { FakeClock, FakeProvider } from "./testing";
 
-type Mode = "quiet" | "loss" | "listener";
+type Mode = "quiet" | "loss" | "listener" | "replacement" | "unavailable";
 type Sample = Observation | null;
 type Engine = typeof decide;
 const profiles = [
@@ -54,7 +54,10 @@ const random = (seed: number) => {
 const configuration = (seed: number, mode: Mode) => {
   const { draw, pick } = random(seed);
   const { provider, caps, interval, halfRtt } = pick(profiles);
-  const effectMs = pick([50, 300, 500, 900, 1800]);
+  const handoff = mode === "replacement" || mode === "unavailable";
+  const effectMs = pick(
+    handoff ? [50, 100, 300, 500, 900] : [50, 300, 500, 900, 1800]
+  );
   const auto = pick(["stop", "repeat", "long", "short"]);
   const crossfadeMs =
     provider === "spotify" && auto !== "stop" ? pick([0, 0, 4000, 12_000]) : 0;
@@ -100,6 +103,16 @@ const configuration = (seed: number, mode: Mode) => {
     next: auto === "stop" ? undefined : next,
     durationMs: (ref) => real.get(ref) ?? ref.providerDurationMs,
   });
+  const room = handoff
+    ? authorityTimeline([
+        { id: "a", binding: track("a"), canonicalDurationMs: local },
+        {
+          id: "b",
+          binding: mode === "replacement" ? track("b") : null,
+          canonicalDurationMs: local,
+        },
+      ])
+    : authorityTimeline(queue);
   return {
     seed,
     mode,
@@ -116,11 +129,11 @@ const configuration = (seed: number, mode: Mode) => {
     caps: capabilities,
     clock,
     sim,
-    room: authorityTimeline(queue),
+    room,
     commitDelay: pick([0, 120]),
     lost: mode === "loss" ? pick([0, 1, 2, 3, 4, 5]) : -1,
     // One command fault per world: a drop or a transient overrun, not both.
-    slow: mode !== "loss" && draw() < 0.2 ? pick([0, 1, 2, 3]) : -1,
+    slow: !handoff && mode !== "loss" && draw() < 0.2 ? pick([0, 1, 2, 3]) : -1,
   };
 };
 type World = ReturnType<typeof configuration>;
@@ -139,6 +152,10 @@ const counters = () => ({
   slow: 0,
   crossfade: 0,
   wakes: 0,
+  replacements: 0,
+  blindStops: 0,
+  earlyPicks: 0,
+  wakeChecks: 0,
 });
 type Counts = ReturnType<typeof counters>;
 
@@ -156,7 +173,8 @@ class Oracle {
   readonly trace: string[] = [];
   readonly changes: number[] = [0];
   readonly times: number[] = [];
-  disturbed = 0;
+  readonly sources = new WeakMap<Observation, number>();
+  #disturbed = 0;
   listenerActions = 0;
   lastPosition = Number.NEGATIVE_INFINITY;
   end: number | null = null;
@@ -164,6 +182,7 @@ class Oracle {
   watermark = 0;
   measured = -1;
   firstProgress = Number.POSITIVE_INFINITY;
+  driftSign = 0;
   secondProgress = Number.POSITIVE_INFINITY;
   settled = Number.POSITIVE_INFINITY;
   quietUntil = 0;
@@ -173,6 +192,12 @@ class Oracle {
   constructor(world: World, counts: Counts) {
     this.world = world;
     this.counts = counts;
+  }
+
+  // Ordered effects can hold a newer play behind a late predecessor. A
+  // commit arriving meanwhile cannot bring the stable window forward.
+  disturb(at: number) {
+    this.#disturbed = Math.max(this.#disturbed, at);
   }
 
   listenerAction() {
@@ -197,6 +222,21 @@ class Oracle {
     );
   }
 
+  driftEvidence(o: Observation, target: FollowerTarget) {
+    const at = o.measuredAtMs;
+    const error =
+      o.positionMs -
+      positionAt(target.playback, at + (target.clock.offsetMs ?? 0));
+    const sign = Math.abs(error) > 1500 ? Math.sign(error) : 0;
+    if (sign !== this.driftSign || sign === 0) {
+      this.driftSign = sign;
+      this.firstProgress = at;
+      this.secondProgress = Number.POSITIVE_INFINITY;
+    } else if (at >= this.firstProgress + 750) {
+      this.secondProgress = Math.min(this.secondProgress, at);
+    }
+  }
+
   progress(o: Observation, target: FollowerTarget) {
     const { caps, effectMs, clock } = this.world;
     const at = o.measuredAtMs;
@@ -214,10 +254,7 @@ class Oracle {
         this.quietUntil = at + 5000;
       }
       if (at >= this.quietUntil && (!dropped || expired)) {
-        this.firstProgress = Math.min(this.firstProgress, at);
-      }
-      if (at >= this.firstProgress + 750) {
-        this.secondProgress = Math.min(this.secondProgress, at);
+        this.driftEvidence(o, target);
       }
     }
     // A retry needs either a transport mismatch, or two observations of
@@ -227,38 +264,39 @@ class Oracle {
     }
   }
 
-  report(o: Sample, target: FollowerTarget) {
-    if (!o || o.sampleN <= this.watermark || o.measuredAtMs < this.measured) {
+  report(o: Sample, target: FollowerTarget): boolean | undefined {
+    if (!o) {
+      return true;
+    }
+    if (o.sampleN <= this.watermark || o.measuredAtMs < this.measured) {
       return;
     }
     this.watermark = o.sampleN;
     this.measured = o.measuredAtMs;
     if (o.phase === "unknown" || o.phase === "buffering") {
-      return;
+      return true;
     }
-    const { caps, sim, effectMs } = this.world;
     const at = o.measuredAtMs;
     if (target.clock.status === "ready") {
       this.progress(o, target);
     }
     if (!o.track) {
-      return;
+      return false;
     }
-    const state = sim.snapshot();
+    // The simulator knows which physical effect was visible at capture,
+    // even for sparse, batched and out-of-order delivery. No timeout or
+    // grace period can substitute for this evidence.
     if (
-      state.origin === "follower" &&
-      o.track === state.track &&
-      at >=
-        this.lastPosition +
-          Math.max(2000, effectMs) +
-          caps.observationStalenessMs
+      this.sources.get(o) === this.lastPosition &&
+      o.track.providerDurationMs !== undefined
     ) {
-      this.end = at + state.track.providerDurationMs - o.positionMs;
+      this.end = at + o.track.providerDurationMs - o.positionMs;
       if (o.phase === "paused") {
         this.end = Number.POSITIVE_INFINITY;
       }
     }
     this.protect(o);
+    return false;
   }
 
   protect(o: Observation) {
@@ -273,9 +311,56 @@ class Oracle {
         choice.first = at;
         this.counts.protected += 1;
       }
-    } else if (!choice.confirmed && at - choice.first >= 750) {
+    } else if (!choice.confirmed && at > choice.first) {
       choice.confirmed = true;
       this.counts.confirmed += 1;
+    }
+  }
+
+  needsAction({ playback, binding, clock }: FollowerTarget) {
+    const state = this.world.sim.snapshot();
+    if (state.origin !== "follower") {
+      return false;
+    }
+    if (!binding || playback.status !== "playing" || clock.status !== "ready") {
+      return state.isPlaying;
+    }
+    const position = positionAt(
+      playback,
+      this.world.clock.now() + clock.offsetMs
+    );
+    if (
+      position >=
+      Math.min(playback.canonicalDurationMs, binding.providerDurationMs)
+    ) {
+      return state.isPlaying;
+    }
+    return (
+      !state.isPlaying ||
+      state.track !== binding ||
+      Math.abs(state.positionMs - position) > 1500
+    );
+  }
+
+  // Unlike eventual convergence, this applies to every decision, including
+  // transient mismatches, missing evidence, and periods without regular polls.
+  followUp(target: FollowerTarget, result: ReturnType<Engine>, blind: boolean) {
+    if (result.sync === "diverged") {
+      return;
+    }
+    if (blind && result.actions.length) {
+      this.fail("E: command on blind batch");
+    }
+    if (!(blind || this.needsAction(target))) {
+      return;
+    }
+    this.counts.wakeChecks += 1;
+    const { actions, wakeAtMs } = result;
+    const now = this.world.clock.now();
+    const timely =
+      wakeAtMs !== null && wakeAtMs > now && wakeAtMs <= now + 10_000;
+    if (!(actions.length || timely)) {
+      this.fail(`F: no bounded wake for ${result.sync} (${wakeAtMs})`);
     }
   }
 
@@ -304,6 +389,7 @@ class Oracle {
     }
     if (command.type !== "pause") {
       this.lastPosition = now;
+      this.driftSign = 0;
       this.firstProgress = Number.POSITIVE_INFINITY;
       this.secondProgress = Number.POSITIVE_INFINITY;
       this.settled = Number.POSITIVE_INFINITY;
@@ -324,7 +410,7 @@ class Oracle {
     if (
       this.listenerActions > 0 ||
       now < this.recovery ||
-      now - this.disturbed < 3 * cadence + 9000 + 2 * effectMs
+      now - this.#disturbed < 3 * cadence + 9000 + 2 * effectMs
     ) {
       return;
     }
@@ -389,6 +475,7 @@ const simulate = (
   let request = 0;
   let regular = 0;
   let lastDelivered = -1;
+  let lastPoll = Number.NEGATIVE_INFINITY;
   let canonicalCut: number | null = null;
   let diverged = false;
   let buffered: Sample[] = [];
@@ -410,7 +497,7 @@ const simulate = (
       }
     }
     if (oracle.times.length - 1 === world.lost) {
-      oracle.disturbed = now();
+      oracle.disturb(now());
       oracle.lostAt = now();
       // D16 cannot retry a dropped command on a null/ambiguous poll.
       // A new room target, unlike a correction, never needs that evidence.
@@ -418,7 +505,7 @@ const simulate = (
       counts.loss += 1;
     } else if (oracle.times.length - 1 === world.slow) {
       sim.dispatch(command, expected, 2500);
-      oracle.disturbed = now() + 2500;
+      oracle.disturb(now() + 2500);
       counts.slow += 1;
     } else {
       sim.dispatch(command, expected);
@@ -440,7 +527,25 @@ const simulate = (
     }
   };
 
-  const call = (batch: Sample[], rejoin = false) => {
+  const checkAtWake = (at: number) => {
+    if (wake !== at) {
+      return;
+    }
+    counts.wakes += 1;
+    if (at >= verification && (at - verification) % 10_000 === 0) {
+      poll();
+    }
+    const retry = call([]);
+    if (
+      !(target.binding || retry.actions.length) &&
+      retry.wakeAtMs !== null &&
+      now() - lastPoll >= 10_000
+    ) {
+      poll();
+    }
+  };
+
+  const call = (batch: Sample[], rejoin = false): ReturnType<Engine> => {
     const result = engine(
       rejoin ? { ...target, rejoin: true } : target,
       batch,
@@ -450,23 +555,17 @@ const simulate = (
     );
     ({ memory } = result);
     diverged = result.sync === "diverged";
-    if (
-      tracing &&
-      (rejoin ||
-        !batch.length ||
-        result.actions.length ||
-        now() - (oracle.times.at(-1) ?? 0) <= 3000 ||
-        oracle.manual ||
-        interval === 10_000)
-    ) {
+    if (tracing) {
       log(
         `${rejoin ? "rejoin " : ""}${target.playback.currentItemId}/${target.playback.status} ${batch.map((o) => `${o?.sampleN}:${o?.track?.providerTrackId}/${o?.phase}@${o?.positionMs}`).join(",")} -> ${result.sync} ${JSON.stringify(result.actions)}`
       );
     }
+    let blind = false;
     for (const sample of batch) {
-      oracle.report(sample, target);
+      blind = oracle.report(sample, target) ?? blind;
     }
     oracle.decision(result.sync, result.actions);
+    oracle.followUp(target, result, blind);
     // A local canonical cut may precede the authority's commit by the clock
     // offset and network delay. It is a target transition, not a correction.
     recordCut();
@@ -478,19 +577,10 @@ const simulate = (
       if (!(at > now())) {
         oracle.fail("D: non-future wake");
       }
-      schedule(at, () => {
-        if (wake !== at) {
-          return;
-        }
-        counts.wakes += 1;
-        if (at >= verification && (at - verification) % 10_000 === 0) {
-          poll();
-        }
-        call([]);
-      });
+      schedule(at, () => checkAtWake(at));
     }
     wake = at;
-    return result.sync;
+    return result;
   };
 
   const deliver = (sample: Sample, id: number) => {
@@ -510,7 +600,29 @@ const simulate = (
     buffered = [];
   };
 
+  const capture = (sampleN: number, measuredAtMs: number): Observation => {
+    const { track, phase, isPlaying, positionMs, positionCommandAt } =
+      sim.snapshot();
+    const sample = {
+      track,
+      phase,
+      isPlaying,
+      positionMs,
+      sampleN,
+      measuredAtMs,
+      uncertaintyMs: halfRtt,
+    };
+    if (
+      (world.mode === "listener" || world.mode === "replacement") &&
+      positionCommandAt !== null
+    ) {
+      oracle.sources.set(sample, positionCommandAt);
+    }
+    return sample;
+  };
+
   const poll = () => {
+    lastPoll = now();
     const measuredAtMs = now() + halfRtt;
     request += 1;
     const sampleN = request;
@@ -519,16 +631,7 @@ const simulate = (
     const fault = draw();
     const delay = draw() < 0.04 ? Math.min(1200, interval + 50) : 0;
     schedule(measuredAtMs - stale, () => {
-      const { track, phase, isPlaying, positionMs } = sim.snapshot();
-      let sample: Sample = {
-        track,
-        phase,
-        isPlaying,
-        positionMs,
-        sampleN,
-        measuredAtMs,
-        uncertaintyMs: halfRtt,
-      };
+      let sample: Sample = capture(sampleN, measuredAtMs);
       if (fault < 0.07) {
         sample = null;
       } else if (fault < 0.11) {
@@ -572,7 +675,7 @@ const simulate = (
     }
   };
   const commit = (snapshot: FollowerTarget) => {
-    oracle.disturbed = now();
+    oracle.disturb(now());
     oracle.recovery = 0;
     schedule(now() + world.commitDelay, () => {
       target = { ...snapshot, clock: target.clock };
@@ -627,6 +730,23 @@ const simulate = (
     });
   };
 
+  const choose = (track: Binding, position: number) => {
+    const { end, lastPosition } = oracle;
+    const state = sim.snapshot();
+    if (
+      state.origin === "follower" &&
+      state.positionCommandAt === lastPosition &&
+      end !== null &&
+      now() < end - (caps.endSlackMs ?? 2000) - 700
+    ) {
+      oracle.manual = { track, end };
+      if (now() - lastPosition < 10_000) {
+        counts.earlyPicks += 1;
+      }
+    }
+    sim.manualChange(track, position);
+  };
+
   const listener = (left: number) => {
     if (!left) {
       return;
@@ -643,16 +763,7 @@ const simulate = (
       }
       if (action === "change") {
         const track = world.track(`chosen${left}`, 300_000);
-        const { end, lastPosition } = oracle;
-        if (
-          state.origin === "follower" &&
-          end !== null &&
-          now() - lastPosition > 10_000 &&
-          now() < end - (caps.endSlackMs ?? 2000) - 700
-        ) {
-          oracle.manual = { track, end };
-        }
-        sim.manualChange(track, pick([0, 5000, 30_000]));
+        choose(track, pick([0, 5000, 30_000]));
       } else if (action === "pause") {
         sim.manualPause();
       } else if (state.track) {
@@ -668,6 +779,72 @@ const simulate = (
 
   const horizon = 4 * (local + 4000) + 20_000;
   call([]);
+  if (world.mode === "replacement" || world.mode === "unavailable") {
+    // Controlled handoffs share the full command, effect, report, and wake
+    // loop. No regular poll or unrelated edit can rescue a missed deadline.
+    const report = (midpoint: number, handoff = false) => {
+      schedule(midpoint, () => {
+        request += 1;
+        const sample = capture(request, midpoint);
+        schedule(midpoint + halfRtt, () => {
+          if (handoff) {
+            target = room.revise(now(), "next");
+            recordTarget();
+            oracle.disturb(now());
+            counts.blindStops += 1;
+            call(draw() < 0.5 ? [null] : [sample, null]);
+          } else {
+            call([sample]);
+          }
+        });
+      });
+    };
+    report(1200);
+    report(10_800);
+    const at = 20_000;
+    if (world.mode === "unavailable") {
+      report(at + halfRtt, true);
+      clock.advanceTo(at + 60_000);
+      oracle.liveness(target, cadence());
+      return;
+    }
+
+    const remaining = pick([1000, 1200, 1500]);
+    const natural = draw() < 0.3;
+    const skip = at + (natural ? remaining : caps.minCommandIntervalMs);
+    schedule(at, () => {
+      target = room.revise(at, local - remaining);
+      recordTarget();
+      call([]);
+    });
+    schedule(skip, () => {
+      target = natural ? room.advance(skip) : room.revise(skip, "next");
+      recordTarget();
+      call([]);
+      counts.replacements += 1;
+    });
+    const confirmedAt = skip + world.effectMs + pick([10, 50, 100]);
+    report(confirmedAt);
+    const pickAt = confirmedAt + halfRtt + pick([50, 300, 9800, 10_100]);
+    schedule(pickAt, () => {
+      choose(world.track("chosen", 300_000), pick([0, 5000]));
+      if (!oracle.manual) {
+        oracle.fail("C: missing physical replacement confirmation");
+      }
+      oracle.listenerAction();
+    });
+    const firstReport = Math.max(pickAt + 150, confirmedAt + interval);
+    report(firstReport);
+    report(firstReport + interval);
+    clock.advanceTo(firstReport + interval + 5000);
+    if (
+      !oracle.manual?.confirmed ||
+      sim.snapshot().track !== oracle.manual.track
+    ) {
+      oracle.fail("C: manual selection was replaced");
+    }
+    return;
+  }
   arm();
   boundary();
   host(Math.floor(draw() * 5));
@@ -683,7 +860,7 @@ const simulate = (
       };
       call([]);
       schedule(now() + pick([500, 2000, 8000]), () => {
-        oracle.disturbed = now();
+        oracle.disturb(now());
         target = {
           ...target,
           clock: { ...first.clock, offsetMs: pick([-100, 0, 100]) },
@@ -708,7 +885,7 @@ const simulate = (
       oracle.manual = undefined;
       oracle.end = null;
       oracle.lastPosition = Number.POSITIVE_INFINITY;
-      oracle.disturbed = now();
+      oracle.disturb(now());
       recordTarget();
       call([], true);
       arm();
@@ -740,11 +917,15 @@ if (import.meta.main) {
     !(
       from &&
       count &&
-      (mode === "quiet" || mode === "loss" || mode === "listener")
+      (mode === "quiet" ||
+        mode === "loss" ||
+        mode === "listener" ||
+        mode === "replacement" ||
+        mode === "unavailable")
     )
   ) {
     throw new Error(
-      "Usage: bun follower-world.ts quiet|loss|listener firstSeed worlds"
+      "Usage: bun follower-world.ts quiet|loss|listener|replacement|unavailable firstSeed worlds"
     );
   }
   const stats = explore(

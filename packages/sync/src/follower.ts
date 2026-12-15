@@ -24,6 +24,7 @@ const NEVER = Number.POSITIVE_INFINITY;
 const MAX_DRIFT_MS = 1500;
 const JITTER_MS = 250;
 const QUIET_MS = 5000;
+const RECHECK_MS = 10_000;
 const WINDOW_MS = 30_000;
 const BUDGET = 2;
 const bounded = (ms: number) => Math.max(0, Math.min(2000, ms));
@@ -119,6 +120,7 @@ interface Launch {
   readonly position: number;
   readonly track: string;
   readonly type: "play" | "seek";
+  readonly wasRunning: boolean;
 }
 interface Run {
   readonly duration: number;
@@ -131,13 +133,25 @@ interface ListenerSide {
   issued: readonly Launch[];
   ownAt: number;
   pausedAt: number;
+  recheck: Pick<Run, "duration" | "track"> | null;
   released: boolean;
   run: Run | null;
   strike: number | null;
 }
-const listener = (): ListenerSide => ({
+const listener = (previous?: Readonly<ListenerSide>): ListenerSide => ({
   issued: [],
   run: null,
+  // Rejoin clears control, not the physical audio. Only fresh confirmation
+  // can reclaim an already running title if the queue ends during rejoin.
+  recheck:
+    previous &&
+    !previous.diverged &&
+    !previous.released &&
+    previous.strike === null &&
+    previous.run &&
+    Number.isFinite(previous.run.end)
+      ? { track: previous.run.track, duration: previous.run.duration }
+      : null,
   ownAt: -NEVER,
   strike: null,
   diverged: false,
@@ -146,11 +160,15 @@ const listener = (): ListenerSide => ({
 });
 const earliest = (launch: Launch) =>
   launch.at + launch.duration - launch.position;
-const endFloor = (side: ListenerSide, at: number) => {
+const endFloor = (side: ListenerSide, at: number, staleness: number) => {
   let end = side.run?.end ?? NEVER;
   for (const launch of side.issued) {
     if (launch.at <= at) {
-      end = Math.min(end, earliest(launch));
+      // If the effect predates the last own reading, its remaining time
+      // is already represented by run.end. Otherwise it can start no
+      // earlier than the capture of that reading.
+      const start = Math.max(launch.at, side.ownAt - staleness);
+      end = Math.min(end, start + launch.duration - launch.position);
     }
   }
   return end;
@@ -182,7 +200,12 @@ const matches = (launch: Launch, o: Observation, slack: number) => {
     : launch.type === "seek" && advance <= JITTER_MS;
 };
 
-const foreign = (side: ListenerSide, o: Observation, slack: number): Seen => {
+const foreign = (
+  side: ListenerSide,
+  o: Observation,
+  slack: number,
+  staleness: number
+): Seen => {
   const at = o.measuredAtMs;
   if (!side.run) {
     return { kind: "none" };
@@ -192,7 +215,10 @@ const foreign = (side: ListenerSide, o: Observation, slack: number): Seen => {
     return { kind: "strike" };
   }
   // A provider can free-run through any number of titles after ours ends.
-  if (Math.max(at - o.positionMs, side.ownAt) >= endFloor(side, at) - slack) {
+  if (
+    Math.max(at - o.positionMs, side.ownAt) >=
+    endFloor(side, at, staleness) - slack
+  ) {
     side.released = true;
     return { kind: "explained" };
   }
@@ -231,21 +257,22 @@ const observe = (
   side: ListenerSide,
   o: Observation,
   slack: number,
-  horizon: number
+  horizon: number,
+  staleness: number
 ): Seen => {
   if (!(o.track && valid(o))) {
     return { kind: "none" };
   }
   const track = key(o.track);
   const at = o.measuredAtMs;
-  const prior = side.run;
+  const { run: prior, released } = side;
   const eligible = (l: Launch) => l.track === track && l.at <= at;
   const reach = (l: Launch) => eligible(l) && matches(l, o, slack);
   const exact = side.issued.findLast(reach);
   const loaded = side.issued.find((l) => eligible(l) && l.type === "play");
   const known = prior !== null && prior.track === track;
   if (!(exact || loaded || known)) {
-    return foreign(side, o, slack);
+    return foreign(side, o, slack, staleness);
   }
   // Repeat is also free-running playback. A new run starting after the
   // predicted end is not a drift of almost an entire track.
@@ -267,24 +294,54 @@ const observe = (
   side.strike = null;
   side.ownAt = at;
   side.released = o.phase === "ended";
-  // Expiry authorizes a retry, not a conclusion that a late command is a
-  // listener choice. Keep its identity through one more verification cycle.
-  const retired =
-    o.phase === "paused" && side.pausedAt + horizon <= at
-      ? side.pausedAt
-      : -NEVER;
   // With two unverified plays of the same recording, the first report may
   // reflect the earlier play. Do not learn an artificially short latency.
-  const sample = prior ? exact : side.issued.find(reach);
+  const sample = prior === null ? side.issued.find(reach) : exact;
   const delay =
     sample && o.isPlaying
       ? at - sample.at - (o.positionMs - sample.position)
       : undefined;
+  // Effects are ordered. Retire only the prefix preceding the first command
+  // that could explain a changed recording or a break in its progression.
+  // A mere position match on an uninterrupted recording proves neither.
+  let replacedBefore = -NEVER;
+  if (!known && confirmed && loaded) {
+    replacedBefore = loaded.at;
+  } else if (
+    known &&
+    exact &&
+    o.isPlaying &&
+    Math.abs(predictedEnd(o, prior.duration) - prior.end) > staleness
+  ) {
+    replacedBefore = side.issued.find(reach)?.at ?? -NEVER;
+  }
   side.issued = side.issued.filter((l) => {
-    // A paused outgoing title is not proof that the incoming play and
-    // subsequent pause have landed. Only retire that title's own launch.
-    const stopped = l.track === track && l.at <= retired;
-    const late = !stopped && l.at > (confirmed?.at ?? -NEVER);
+    if (l.at < replacedBefore) {
+      return false;
+    }
+    // On a replay, a previously observed launch can be superseded, but
+    // one that has never been seen could still land after this report.
+    const observed = l.at === prior?.since;
+    if (observed && confirmed && l.at < confirmed.at) {
+      return false;
+    }
+    // A paused outgoing position cannot cancel a later, still loading
+    // command whose starting position the player has not even reached.
+    const reached =
+      l.position <= o.positionMs && o.positionMs <= l.position + at - l.at;
+    const pausedAfter = l.at <= side.pausedAt && side.pausedAt <= at;
+    // A verified playing-to-paused transition also orders the commands
+    // when the provider clamped the launch below its catalogue duration.
+    const stopped =
+      observed ||
+      (released && l === loaded && reached) ||
+      (pausedAfter &&
+        (l.wasRunning || reached || at >= side.pausedAt + horizon));
+    if (l.track === track && o.phase === "paused" && stopped) {
+      return false;
+    }
+    // A late effect is not a listener switch simply because it missed H.
+    const late = l.at > (confirmed?.at ?? -NEVER);
     return l.at + horizon > at || (late && l.at + 2 * horizon > at);
   });
   return { kind: "own", run: side.run ?? undefined, confirmed, delay };
@@ -299,6 +356,7 @@ interface State {
   lastCommand: number;
   latency: number;
   measured: number;
+  missingReport: boolean;
   pending: Command | null;
   pendingLaunch?: Launch;
   quietUntil: number;
@@ -315,7 +373,8 @@ interface Decision {
   readonly actions: readonly ProviderCommand[];
   readonly memory: FollowerMemory;
   readonly sync: Sync;
-  /** Next local monotonic deadline; verify a pending command at its horizon. */
+  /** Local monotonic deadline. Re-evaluate deferred transport with []; if
+   * evidence is outstanding, verify even when regular polling has stopped. */
   readonly wakeAtMs: number | null;
 }
 
@@ -337,7 +396,7 @@ const prepare = (
     applied: null,
     appliedAt: -NEVER,
     item,
-    side: listener(),
+    side: listener(memory?.side),
     latency: memory?.latency ?? bounded(caps.initialLatencyMs),
     lastCommand: memory?.lastCommand ?? -NEVER,
     pending: null,
@@ -346,6 +405,7 @@ const prepare = (
     violation: null,
     accurate: false,
     measured: memory?.measured ?? -NEVER,
+    missingReport: target.rejoin === true,
     sampleN: memory?.sampleN ?? -1,
     sync: "syncing",
   };
@@ -490,14 +550,10 @@ const targetCommand = (
   }
 };
 
-const issue = (
-  s: State,
-  type: Command,
-  input: FollowerTarget,
-  grid: number,
-  now: number
-): ProviderCommand => {
+const issue = (ctx: Context, type: Command): ProviderCommand => {
+  const { state: s, input, now, caps, horizon } = ctx;
   s.pending = type;
+  s.side.recheck = null;
   s.lastCommand = now;
   s.accurate = false;
   s.violation = null;
@@ -513,7 +569,7 @@ const issue = (
   const duration = binding.providerDurationMs;
   const positionMs = snapPosition(
     positionAt(playback, now + clock.offsetMs + s.latency),
-    grid,
+    caps.seekGranularityMs,
     Math.min(duration, playback.canonicalDurationMs)
   );
   s.pendingLaunch = {
@@ -522,6 +578,10 @@ const issue = (
     track: key(binding),
     duration,
     position: positionMs,
+    wasRunning:
+      !s.side.released &&
+      Number.isFinite(s.side.run?.end) &&
+      s.side.ownAt >= s.side.pausedAt + horizon,
   };
   s.side.issued = [...s.side.issued, s.pendingLaunch];
   return type === "play"
@@ -561,9 +621,11 @@ const evaluate = (
       Number.isFinite(o.positionMs)
     )
   ) {
+    s.missingReport = true;
     s.sync = "syncing";
     return;
   }
+  s.missingReport = false;
   // A tail or pause can pass directly to idle/unavailable without another
   // poll. Keep the chance to verify and stop a late launch through that gap.
   let wait = horizon;
@@ -601,6 +663,16 @@ const adopt = (
   arrival: boolean
 ) => {
   const { binding, playback } = input;
+  const { recheck } = s.side;
+  s.side.recheck = null;
+  if (recheck && o.track && key(o.track) === recheck.track && o.isPlaying) {
+    s.side.run = {
+      ...recheck,
+      end: predictedEnd(o, recheck.duration),
+      since: -NEVER,
+    };
+    return;
+  }
   if (
     !binding ||
     playback.status === "idle" ||
@@ -623,6 +695,14 @@ const adopt = (
   // but cannot discharge the explicit request to implement the new target.
   if (arrival) {
     s.applied = goal?.want ?? activeWant(playback, binding);
+  }
+};
+
+const missing = (s: State, report: Observation | null) => {
+  s.missingReport = true;
+  s.sync = report?.phase === "buffering" ? "buffering" : "syncing";
+  if (report?.track && s.side.run && key(report.track) !== s.side.run.track) {
+    s.side.released = true;
   }
 };
 
@@ -649,36 +729,64 @@ const accept = (
     intent = undefined;
     if (!(o && valid(o))) {
       blind = true;
-      if (o?.track && s.side.run && key(o.track) !== s.side.run.track) {
-        s.side.released = true;
-      }
-      s.sync = o?.phase === "buffering" ? "buffering" : "syncing";
+      missing(s, o);
       continue;
     }
     blind = false;
     if (!s.applied) {
       adopt(ctx, o, arrival);
     }
-    intent = evaluate(ctx, o, observe(s.side, o, slack, horizon));
+    intent = evaluate(
+      ctx,
+      o,
+      observe(s.side, o, slack, horizon, ctx.caps.observationStalenessMs)
+    );
   }
   return { blind, intent };
 };
 
 const verification = ({ state, now, horizon, goal }: Context) => {
-  if (!state.pending) {
+  // An old title at the horizon can expire a retry without proving that
+  // the newer play never landed. Verify it once more on a silent target.
+  const launch = state.side.issued.at(-1);
+  const unverified =
+    launch?.type === "play" &&
+    launch.at > (state.side.run?.since ?? -NEVER) &&
+    state.measured < launch.at + 2 * horizon;
+  const at = state.lastCommand + horizon;
+  // Rejoin releases control history but cannot cancel a physical effect
+  // already on its way. A pre-effect report is not a terminal result.
+  const afterReset = !state.side.run && state.measured < at;
+  if (!(state.pending || unverified || afterReset)) {
     return NEVER;
   }
-  const at = state.lastCommand + horizon;
   if (at > now) {
     return at;
   }
-  if (goal?.binding) {
+  if (goal?.want.kind === "play") {
     return NEVER;
   }
   // A failed command verification is not a successful silent stop. Retry
   // only this outstanding check at the normal polling interval.
-  const interval = 10_000;
-  return at + (1 + Math.floor((now - at) / interval)) * interval;
+  return at + (1 + Math.floor((now - at) / RECHECK_MS)) * RECHECK_MS;
+};
+
+const recheck = ({ state, goal, now }: Context) => {
+  const { side } = state;
+  const running = !side.released && Number.isFinite(side.run?.end);
+  // A tick can retry a vetoed target, but cannot supply missing evidence.
+  // Only a confirmed stop or release can quiesce a silent target.
+  if (
+    !goal ||
+    goal.want.kind === "play" ||
+    running ||
+    state.missingReport ||
+    state.pending ||
+    side.strike !== null
+  ) {
+    return now + RECHECK_MS;
+  }
+  return NEVER;
 };
 
 const result = (
@@ -692,6 +800,7 @@ const result = (
   const next = Math.min(
     deferred,
     verification(ctx),
+    recheck(ctx),
     s.quietUntil > now ? s.quietUntil : NEVER,
     goal?.next ?? NEVER
   );
@@ -706,7 +815,7 @@ const dispatch = (
   intent: Command,
   changed: boolean
 ) => {
-  const { state: s, now, caps } = ctx;
+  const { state: s, now } = ctx;
   const { label, want } = goal;
   if (changed) {
     s.applied = want;
@@ -722,7 +831,7 @@ const dispatch = (
     }
     s.corrections = [...s.corrections, now];
   }
-  const command = issue(s, intent, ctx.input, caps.seekGranularityMs, now);
+  const command = issue(ctx, intent);
   return result(ctx, label ?? "settling", [command]);
 };
 
@@ -738,14 +847,18 @@ const apply = (
   if (!intent) {
     // A pending first launch might still prove ownership. Keep a required
     // stop armed until its verification, even if the room stopped polling.
-    if (changed && (s.pending !== "play" || s.side.run)) {
+    if (changed && (s.side.run || !(s.pending === "play" || s.missingReport))) {
       s.applied = want;
     }
     return result(ctx, label ?? s.sync);
   }
   const available = s.lastCommand + caps.minCommandIntervalMs;
   if (batch.blind || now < available) {
-    const deferred = changed && now < available ? available : NEVER;
+    const retry =
+      available > now
+        ? available
+        : now + Math.max(1, caps.minCommandIntervalMs);
+    const deferred = changed ? retry : NEVER;
     const waiting = goal.near && s.side.released && want.kind === "play";
     return result(
       ctx,
@@ -779,7 +892,7 @@ export const decide = (
     slack,
     horizon,
   };
-  if (goal && !same(goal.want, state.applied)) {
+  if (goal !== null && !same(goal.want, state.applied)) {
     state.violation = null;
     state.accurate = false;
     state.sync = "syncing";

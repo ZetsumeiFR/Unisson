@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Observation } from "./adapter";
 import type { FollowerTarget } from "./follower";
 import {
   authorityTimeline,
@@ -220,3 +221,175 @@ test("R8.B2 unchanged autoplay before a slow rewind takes effect never latches d
   expect(rig.provider.commands).toHaveLength(3);
   await rig.finish();
 });
+
+test.each([209_000, 180_000])(
+  "B1 Spotify: confirming B retires A's seek to %i before a manual pick",
+  async (position) => {
+    const host = authorityTimeline([
+      { id: "a", binding: song, canonicalDurationMs: 210_000 },
+      { id: "b", binding: incoming, canonicalDurationMs: 210_000 },
+    ]);
+    const rig = player();
+    const a = host.target();
+    rig.step(a, 0);
+    await rig.poll(a, 800);
+    rig.step(a, 5800);
+    expect((await rig.poll(a, 10_800)).sync).toBe("synced");
+    const seek = rig.step(host.revise(20_000, position), 20_000);
+    expect(seek.actions).toEqual([
+      { type: "play", ref: song, positionMs: position + 500 },
+    ]);
+    const b = host.revise(20_250, "next");
+    expect(rig.step(b, 20_250).actions).toEqual([
+      { type: "play", ref: incoming, positionMs: 500 },
+    ]);
+    const confirmation = await rig.observe(20_800);
+    expect(confirmation).toMatchObject({
+      track: incoming,
+      phase: "playing",
+      positionMs: 550,
+    });
+    expect(rig.step(b, 20_900, confirmation).wakeAtMs).toBe(25_800);
+    rig.step(b, 25_800);
+    rig.switchTo(30_600, chosen, 0);
+    const firstReport = await rig.observe(30_800);
+    expect(firstReport).toMatchObject({ track: chosen, positionMs: 200 });
+    const freeze = rig.step(b, 30_900, firstReport);
+    const confirmed = await rig.poll(b, 40_800);
+    const audible = await rig.observe(41_500);
+    expect([freeze.actions, confirmed.sync, confirmed.actions]).toEqual([
+      [],
+      "diverged",
+      [],
+    ]);
+    expect(audible).toMatchObject({
+      track: chosen,
+      phase: "playing",
+      positionMs: 10_900,
+    });
+    expect(rig.provider.commands).toHaveLength(3);
+    await rig.finish();
+  }
+);
+
+test.each(["seek", "natural end"] as const)(
+  "B1 Apple: an early pick on confirmed B survives A's %s",
+  async (boundary) => {
+    const apple = {
+      ...spotify,
+      initialLatencyMs: 100,
+      observationStalenessMs: 0,
+    };
+    const a = { ...song, provider: "apple_music" as const };
+    const b = { ...incoming, provider: "apple_music" as const };
+    const manual = { ...chosen, provider: "apple_music" as const };
+    const host = authorityTimeline([
+      { id: "a", binding: a, canonicalDurationMs: 210_000 },
+      { id: "b", binding: b, canonicalDurationMs: 210_000 },
+    ]);
+    const rig = player(apple, 100, 5);
+    const seek = boundary === "seek";
+    const at = seek ? 10_500 : 210_000;
+    rig.step(host.target(), seek ? 0 : 209_000);
+    if (seek) {
+      await series(250, 9750, 250, async (ms) => {
+        await rig.poll(host.target(), ms);
+      });
+      rig.step(host.revise(10_000, 209_000), 10_000);
+    }
+    await rig.poll(host.target(), at - 250);
+    const target = seek ? host.revise(at, "next") : host.advance(at);
+    rig.step(target, at);
+    await rig.poll(target, at + 250);
+    expect((await rig.poll(target, at + 500)).sync).toBe("synced");
+    rig.switchTo(at + 600, manual, 0);
+    const firstChoice = await rig.poll(target, at + 750);
+    const second = await rig.poll(target, at + 1000);
+    await series(at + 1250, at + 6250, 250, async (ms) => {
+      await rig.poll(target, ms);
+    });
+    expect([firstChoice.actions, second.sync]).toEqual([[], "diverged"]);
+    expect(await rig.observe(at + 6500)).toMatchObject({
+      track: manual,
+      phase: "playing",
+      positionMs: 5900,
+    });
+    await rig.finish();
+  }
+);
+
+test.each(["null", "failure", "success"] as const)(
+  "B2 Spotify: unavailable handoff with a %s poll stops owned audio without regular polling",
+  async (poll) => {
+    const host = authorityTimeline([
+      { id: "a", binding: song, canonicalDurationMs: 210_000 },
+      { id: "b", binding: null, canonicalDurationMs: 210_000 },
+    ]);
+    const rig = player();
+    const a = host.target();
+    rig.step(a, 0);
+    await rig.poll(a, 2350);
+    rig.step(a, 7350);
+    expect((await rig.poll(a, 10_100)).sync).toBe("synced");
+    const offline = new Error("Offline");
+    if (poll !== "success") {
+      rig.provider.script(poll === "null" ? null : offline);
+    }
+    const request = rig.observe(20_100);
+    let sample: Observation | null = null;
+    if (poll === "failure") {
+      await expect(request).rejects.toBe(offline);
+    } else {
+      sample = await request;
+    }
+    const unavailable = host.revise(20_200, "next");
+    const handoff = rig.step(unavailable, 20_200, sample);
+    expect(handoff.sync).toBe("unavailable");
+    expect(handoff.actions).toEqual(
+      poll === "success" ? [{ type: "pause" }] : []
+    );
+    let stop = handoff;
+    if (poll !== "success" && handoff.wakeAtMs !== null) {
+      expect(handoff.wakeAtMs).toBeGreaterThan(20_200);
+      expect(handoff.wakeAtMs).toBeLessThanOrEqual(30_200);
+      stop = rig.step(unavailable, handoff.wakeAtMs);
+    }
+    if (stop.wakeAtMs !== null) {
+      await rig.poll(unavailable, stop.wakeAtMs + 100);
+    }
+    const heard = await rig.observe(80_200);
+    expect(heard).toMatchObject({ track: song, phase: "paused" });
+    expect(stop.actions).toEqual([{ type: "pause" }]);
+    expect(rig.provider.commands).toHaveLength(2);
+    expect(heard?.positionMs).toBe(
+      (rig.provider.commands.at(-1)?.atMs ?? 0) + 500
+    );
+    await rig.finish();
+  }
+);
+
+test.each([song, chosen])(
+  "rejoin at queue end requires fresh confirmation before stopping %j",
+  async (track) => {
+    const rig = player();
+    const host = authorityTimeline([
+      { id: "a", binding: song, canonicalDurationMs: 210_000 },
+    ]);
+    rig.step(host.target(), 0);
+    await rig.poll(host.target(), 2350);
+    const idle = host.revise(10_000, "next");
+    if (track === chosen) {
+      rig.switchTo(9900, chosen, 0);
+    }
+    const reset = rig.step({ ...idle, rejoin: true }, 10_000);
+    expect(reset.actions).toEqual([]);
+    expect(reset.wakeAtMs).toBe(20_000);
+    const fresh = await rig.poll(idle, 20_100);
+    expect(fresh.actions).toEqual(track === song ? [{ type: "pause" }] : []);
+    expect(await rig.observe(21_000)).toMatchObject({
+      track,
+      phase: track === song ? "paused" : "playing",
+    });
+    await rig.finish();
+  }
+);

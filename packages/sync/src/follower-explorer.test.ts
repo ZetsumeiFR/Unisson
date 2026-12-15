@@ -16,23 +16,53 @@ import { explore } from "./follower-world";
 for (const mode of ["quiet", "loss", "listener"] as const) {
   test(`closed loop ${mode}: 5000 worlds from seed 3000000`, () => {
     const counts = explore(mode, 3_000_000, 5000);
-    for (const [dimension, count] of Object.entries(counts)) {
-      if (dimension === "loss" && mode !== "loss") {
-        continue;
-      }
-      if (dimension === "slow" && mode === "loss") {
-        continue;
-      }
-      if (
-        (dimension === "protected" || dimension === "confirmed") &&
-        mode !== "listener"
-      ) {
-        continue;
-      }
-      expect(count, dimension).toBeGreaterThan(0);
+    const dimensions: (keyof typeof counts)[] = [
+      "decisions",
+      "commands",
+      "live",
+      "resync",
+      "rejoin",
+      "batched",
+      "reordered",
+      "crossfade",
+      "wakes",
+      "wakeChecks",
+      mode === "loss" ? "loss" : "slow",
+    ];
+    if (mode === "listener") {
+      dimensions.push("protected", "confirmed", "earlyPicks");
+    }
+    for (const dimension of dimensions) {
+      expect(counts[dimension], dimension).toBeGreaterThan(0);
     }
   }, 60_000);
 }
+
+test("closed loop replacement: 5000 overlapping handoffs protect early and late picks", () => {
+  const counts = explore("replacement", 3_000_000, 5000);
+  expect(counts.replacements).toBe(5000);
+  expect(counts.confirmed).toBe(5000);
+  expect(counts.earlyPicks).toBeGreaterThan(0);
+  expect(counts.earlyPicks).toBeLessThan(5000);
+}, 10_000);
+
+test("closed loop unavailable: 5000 failed handoff polls without regular polling", () => {
+  const counts = explore("unavailable", 3_000_000, 5000);
+  expect(counts.blindStops).toBe(5000);
+  expect(counts.live).toBe(5000);
+  expect(counts.wakeChecks).toBeGreaterThanOrEqual(5000);
+}, 10_000);
+
+test("review seeds: late physical launch and repeat sign changes recover", () => {
+  const stop = explore("quiet", 221_066_538, 1);
+  expect(stop.live).toBeGreaterThan(0);
+  expect(stop.slow).toBe(1);
+  for (const seed of [221_023_019, 221_025_718, 221_079_811]) {
+    const counts = explore("loss", seed, 1);
+    expect(counts.loss).toBe(1);
+    expect(counts.live).toBeGreaterThan(0);
+  }
+});
 
 const physicalHandoff = async (
   profile: Capabilities,
@@ -266,4 +296,16 @@ test("E detects ignoring observation staleness at the correction gate", async ()
   const mutant: typeof decide = (target, batch, caps, ...args) =>
     decide(target, batch, { ...caps, observationStalenessMs: 0 }, ...args);
   await expect(gateWords(spotify, true, mutant)).rejects.toThrow("I3 {");
+});
+
+test("F detects dropping the wake on a blind unavailable handoff", () => {
+  const mutant: typeof decide = (target, batch, ...args) => {
+    const result = decide(target, batch, ...args);
+    return !target.binding && batch.at(-1) === null
+      ? { ...result, wakeAtMs: null }
+      : result;
+  };
+  expect(() => explore("unavailable", 3_000_000, 1, mutant)).toThrow(
+    "F: no bounded wake"
+  );
 });
