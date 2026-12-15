@@ -8,7 +8,6 @@ export interface LandingSectionProps {
   readonly labelledBy: string;
 }
 
-/** One shared gutter and measure, so every landing region keeps the same edges. */
 export const LandingSection = ({
   children,
   className,

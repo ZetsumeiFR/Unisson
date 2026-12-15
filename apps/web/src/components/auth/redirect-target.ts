@@ -12,11 +12,6 @@ const isSameOriginPath = (value: string): boolean =>
   URL.canParse(value, BASE) &&
   new URL(value, BASE).origin === BASE;
 
-/**
- * Where to return once signed in or linked, e.g. an invitation link. Only a
- * path on this origin is kept; anything else is dropped instead of failing
- * the route.
- */
 export const redirectTarget = z
   .string()
   .refine(isSameOriginPath)

@@ -136,8 +136,8 @@ export const createSpotifyTokenReader = (
   };
 };
 
-// Spotify is playback-only, not a login method. Both protected routes may
-// remove the caller's playback credentials without a fresh sign-in.
+// Spotify is playback-only, not a login method, so unlinking needs no fresh
+// sign-in.
 export const unlinkSpotify = async (db: Database, userId: string) => {
   await db.delete(account).where(spotifyAccountFilter(userId));
 };

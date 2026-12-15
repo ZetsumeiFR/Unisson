@@ -35,9 +35,7 @@ export const ProviderAlert = ({
 }: ProviderAlertProps) => (
   <Alert className={REVEAL} variant="destructive">
     <CircleAlertIcon aria-hidden="true" />
-    {/* The stock title clamps to one line, which cuts it on a narrow card. */}
     <AlertTitle className="line-clamp-none">{title}</AlertTitle>
-    {/* Muted text on the red tint falls just under 4.5:1 in the light theme. */}
     <AlertDescription className="text-foreground">
       <p className="text-pretty">{failure.message}</p>
     </AlertDescription>
@@ -51,7 +49,6 @@ export const ProviderAlert = ({
   </Alert>
 );
 
-/** The first step while `config.get` and `providers.status` have not answered. */
 export const StepSkeleton = () => (
   <>
     <CardHeader className="gap-3">
@@ -83,7 +80,6 @@ export const StepSkeleton = () => (
 
 export interface LoadFailureProps {
   readonly onRetry: () => void;
-  /** The retry is running. */
   readonly retrying: boolean;
 }
 

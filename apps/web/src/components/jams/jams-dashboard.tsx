@@ -8,12 +8,10 @@ import { PlusOutlineIcon } from "@/reui/icons/animated/outline/plus-outline";
 import { CreateJamDialog } from "./create-jam-dialog";
 import { JamList } from "./jam-list";
 
-/** The dashboard: the user's jams, and the way to start one. */
 export const JamsDashboard = () => {
   const [isCreating, setIsCreating] = useState(false);
   const openCreate = useCallback(() => setIsCreating(true), []);
   const createRef = useRef<HTMLButtonElement>(null);
-  // The page's single Motion Icon sits on its primary action.
   const iconRef = useRef<PlusOutlineIconHandle | null>(null);
   const startIcon = useCallback(() => {
     iconRef.current?.startAnimation();

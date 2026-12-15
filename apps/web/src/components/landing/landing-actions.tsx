@@ -17,7 +17,6 @@ const SIGNED_IN_ACTION = {
 } as const;
 
 export interface LandingActionsProps {
-  /** The page's single Motion Icon sits on the hero's primary action. */
   readonly withMotionIcon?: boolean;
 }
 

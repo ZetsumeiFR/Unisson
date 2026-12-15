@@ -2,14 +2,9 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import type { ManagerOptions, Socket, SocketOptions } from "socket.io-client";
 import { io } from "socket.io-client";
 
-// Contract of the YTMDesktop v2 Companion Server, API v1, read from the pinned
-// source ytmdesktop/ytmdesktop@76c2f49 (see .omo/evidence/task-28-unisson.md):
-// - REST under /api/v1, `Authorization: <raw token>` (no `Bearer` prefix),
-//   401 `{ "error": "UNAUTHORIZED" }` when the token is missing or unknown;
-// - CORS is off unless the user enables the wildcard toggle, so REST goes
-//   through @tauri-apps/plugin-http (Rust side, no CORS);
-// - realtime is the Socket.IO namespace /api/v1/realtime on the default engine
-//   path, websocket transport only, token in the handshake `auth`.
+// YTMDesktop v2 Companion Server, API v1, pinned to ytmdesktop/ytmdesktop@76c2f49.
+// REST sends `Authorization: <raw token>` (no `Bearer` prefix). The server's
+// CORS is off by default, so REST goes through @tauri-apps/plugin-http.
 export const COMPANION_DEFAULT_ORIGIN = "http://127.0.0.1:9863";
 export const COMPANION_REALTIME_NAMESPACE = "/api/v1/realtime";
 const API_PREFIX = "/api/v1";

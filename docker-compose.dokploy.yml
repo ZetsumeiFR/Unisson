@@ -1,10 +1,9 @@
 name: unisson
 
-# Dokploy deployment (Docker Compose, "Raw" provider or Git).
+# Dokploy deployment:
 # - Configure the domain in the Dokploy "Domains" tab: service `web`, port 80.
 # - Set PUBLIC_URL, BETTER_AUTH_SECRET, POSTGRES_PASSWORD and the provider
 #   variables in the Dokploy "Environment" tab.
-# - No build secrets: the web build only needs the public VITE_SERVER_URL.
 
 services:
   web:

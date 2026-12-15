@@ -15,7 +15,7 @@ import { Link2Icon } from "lucide-react";
 import type { ChangeEvent, FormEvent } from "react";
 import { useCallback, useId, useState } from "react";
 
-/** A bare invite code, or any URL whose path ends with `/j/<code>`. */
+/** A bare invite code, or a URL that contains `/j/<code>`. */
 const INVITE_PATTERN =
   /(?:^|\/j\/)(?<code>[0-9a-hjkmnp-tv-z]{10})(?:[/?#].*)?$/iu;
 

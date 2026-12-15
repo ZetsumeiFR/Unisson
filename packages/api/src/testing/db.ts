@@ -25,7 +25,6 @@ const describeCause = (cause: unknown) => {
   return cause instanceof Error ? cause.message : String(cause);
 };
 
-/** Derives the test database URL from DATABASE_URL by suffixing its name with _test. */
 export const getTestDatabaseUrl = (databaseUrl: string = ENV.DATABASE_URL) => {
   const url = new URL(databaseUrl);
   const name = url.pathname.slice(1);
@@ -61,7 +60,6 @@ export const ensureDatabaseExists = async (testUrl: URL) => {
   }
 };
 
-/** Creates the test database if missing, applies migrations, returns a client on it. */
 export const createTestDb = async (): Promise<Database> => {
   const testUrl = getTestDatabaseUrl();
   await ensureDatabaseExists(new URL(testUrl));

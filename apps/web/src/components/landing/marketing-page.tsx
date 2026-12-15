@@ -9,7 +9,6 @@ export interface MarketingPageProps {
   readonly children: React.ReactNode;
 }
 
-/** Public shell shared by the landing page and the privacy page. */
 export const MarketingPage = ({ children }: MarketingPageProps) => (
   <div className="row-span-full flex min-h-svh min-w-0 flex-col">
     <LandingNavbar />

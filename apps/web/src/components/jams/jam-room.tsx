@@ -50,7 +50,6 @@ const RoomColumn = ({ children }: { readonly children: ReactNode }) => (
   </div>
 );
 
-/** The room while `jam.get` has not answered, in the room's own layout. */
 const JamRoomSkeleton = () => (
   <div aria-busy="true" className="flex flex-col gap-4">
     <p className="sr-only" role="status">
@@ -84,7 +83,6 @@ interface JamClosedProps {
   readonly title: string;
 }
 
-/** A jam that cannot be opened: the one way on is back to the user's jams. */
 const JamClosed = ({ children, icon: Icon, title }: JamClosedProps) => (
   <Frame spacing="default">
     <FramePanel>
@@ -114,7 +112,6 @@ const JamClosed = ({ children, icon: Icon, title }: JamClosedProps) => (
 
 interface NoticeFrameProps {
   readonly action: ReactNode;
-  /** A line under the description, e.g. why the last attempt failed. */
   readonly children?: ReactNode;
   readonly description: string;
   readonly title: ReactNode;
@@ -129,12 +126,10 @@ const NoticeFrame = ({
   <Alert role="status" variant="info">
     <HeadphonesIcon aria-hidden="true" />
     <AlertTitle className="line-clamp-none">{title}</AlertTitle>
-    {/* Muted text on the tint falls under 4.5:1 in the light theme. */}
     <AlertDescription className="text-foreground">
       <p className="text-pretty">{description}</p>
       {children}
     </AlertDescription>
-    {/* `min-w-0` lets the grid track shrink below a long label. */}
     <AlertAction className="min-w-0">{action}</AlertAction>
   </Alert>
 );
@@ -145,11 +140,6 @@ interface SpectatorNoticeProps {
   readonly jamId: string;
 }
 
-/**
- * A member who joined without a service follows the jam without hearing it.
- * The notice sends them to link one; once one is linked, it is the way to
- * start listening with it.
- */
 const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
   const queryClient = useQueryClient();
   const status = useQuery(
@@ -194,8 +184,6 @@ const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
       </LoadFailure>
     );
   }
-  // Until `providers.status` answers, whether a service is linked is not
-  // known, so neither the title nor the action is.
   if (!status.isSuccess) {
     return (
       <NoticeFrame
@@ -226,7 +214,6 @@ const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
     );
   }
 
-  // The switch is in flight, or done and waiting for the jam to be read again.
   const isSwitching = listen.isPending || listen.isSuccess;
 
   return (
@@ -239,8 +226,6 @@ const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
           size="xs"
           type="button"
         >
-          {/* The spinner takes the icon's slot at the icon's size, so the
-              button keeps its width. */}
           {isSwitching ? (
             <Spinner
               aria-hidden="true"
@@ -269,10 +254,6 @@ export interface JamRoomProps {
   readonly jamId: string;
 }
 
-/**
- * The jam's page, for now its name, its participants and its invitation. The
- * player, the queue and the participant list are built on top of it.
- */
 export const JamRoom = ({ jamId }: JamRoomProps) => {
   const queryClient = useQueryClient();
   const jam = useQuery(
@@ -314,7 +295,6 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       </RoomColumn>
     );
   }
-  // Until the read has answered, nothing is known about the jam.
   if (!jam.isSuccess) {
     return (
       <RoomColumn>
