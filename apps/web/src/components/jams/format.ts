@@ -10,4 +10,7 @@ export const formatDay = (date: Date): string => DAY.format(date);
 export const participants = (count: number): string =>
   `${count} participant${count > 1 ? "s" : ""}`;
 
+export const tracks = (count: number): string =>
+  `${count} morceau${count > 1 ? "x" : ""}`;
+
 export const ROLE_LABELS = { host: "Hôte", member: "Membre" } as const;

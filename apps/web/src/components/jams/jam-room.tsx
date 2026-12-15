@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@unisson/ui/components/button";
 import {
@@ -10,20 +10,12 @@ import {
   EmptyTitle,
 } from "@unisson/ui/components/empty";
 import { Skeleton } from "@unisson/ui/components/skeleton";
-import { Spinner } from "@unisson/ui/components/spinner";
 import { cn } from "@unisson/ui/lib/utils";
 import type { LucideIcon } from "lucide-react";
-import { CircleOffIcon, HeadphonesIcon, SearchXIcon } from "lucide-react";
+import { CircleOffIcon, SearchXIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback } from "react";
 
-import { SERVICES } from "@/components/providers/services";
-import {
-  Alert,
-  AlertAction,
-  AlertDescription,
-  AlertTitle,
-} from "@/components/reui/alert";
 import { Badge } from "@/components/reui/badge";
 import {
   Frame,
@@ -31,49 +23,50 @@ import {
   FramePanel,
   FrameTitle,
 } from "@/components/reui/frame";
-import { REVEAL } from "@/lib/reveal";
+import { QueuePanel } from "@/components/room/queue/queue-panel";
 import { orpc } from "@/utils/orpc";
 
 import { participants, ROLE_LABELS } from "./format";
 import { InvitePanel, RegenerateInvite } from "./invite-panel";
 import { LoadFailure } from "./load-failure";
-import {
-  failureCause,
-  hasCode,
-  INLINE_ERROR,
-  retryUnlessRefused,
-} from "./request";
+import { hasCode, INLINE_ERROR, retryUnlessRefused } from "./request";
+import { SpectatorNotice } from "./spectator-notice";
 
-const RoomColumn = ({ children }: { readonly children: ReactNode }) => (
-  <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 wrap-anywhere">
+interface RoomColumnProps {
+  readonly children: ReactNode;
+  /** The room has a side column; its closed and failed states do not. */
+  readonly wide?: boolean;
+}
+
+const RoomColumn = ({ children, wide = false }: RoomColumnProps) => (
+  <div
+    className={cn(
+      "mx-auto flex w-full flex-col gap-4 wrap-anywhere",
+      wide ? "max-w-5xl" : "max-w-3xl"
+    )}
+  >
     {children}
   </div>
 );
 
-const JamRoomSkeleton = () => (
-  <div aria-busy="true" className="flex flex-col gap-4">
+const RoomHeaderSkeleton = () => (
+  <div aria-busy="true" className="flex flex-col gap-0.5">
     <p className="sr-only" role="status">
       Chargement du jam…
     </p>
-    <div className="flex flex-col gap-0.5">
-      <Skeleton className="h-7 w-48 max-w-full" />
-      <Skeleton className="h-5 w-28" />
+    <Skeleton className="h-7 w-48 max-w-full" />
+    <Skeleton className="h-5 w-28" />
+  </div>
+);
+
+const InviteSkeleton = () => (
+  <div className="flex flex-col gap-4 sm:flex-row sm:items-start lg:flex-col lg:items-stretch">
+    <Skeleton className="size-40 shrink-0 self-center sm:self-start lg:self-center" />
+    <div className="flex min-w-0 flex-1 flex-col gap-2">
+      <Skeleton className="h-4 w-32" />
+      <Skeleton className="h-8 w-full" />
+      <Skeleton className="h-4 w-64 max-w-full" />
     </div>
-    <Frame spacing="default">
-      <FrameHeader>
-        <Skeleton className="h-5 w-24" />
-      </FrameHeader>
-      <FramePanel>
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-          <Skeleton className="size-40 shrink-0 self-center sm:self-start" />
-          <div className="flex min-w-0 flex-1 flex-col gap-2">
-            <Skeleton className="h-4 w-32" />
-            <Skeleton className="h-8 w-full" />
-            <Skeleton className="h-4 w-64 max-w-full" />
-          </div>
-        </div>
-      </FramePanel>
-    </Frame>
   </div>
 );
 
@@ -109,146 +102,6 @@ const JamClosed = ({ children, icon: Icon, title }: JamClosedProps) => (
     </FramePanel>
   </Frame>
 );
-
-interface NoticeFrameProps {
-  readonly action: ReactNode;
-  readonly children?: ReactNode;
-  readonly description: string;
-  readonly title: ReactNode;
-}
-
-const NoticeFrame = ({
-  action,
-  children,
-  description,
-  title,
-}: NoticeFrameProps) => (
-  <Alert role="status" variant="info">
-    <HeadphonesIcon aria-hidden="true" />
-    <AlertTitle className="line-clamp-none">{title}</AlertTitle>
-    <AlertDescription className="text-foreground">
-      <p className="text-pretty">{description}</p>
-      {children}
-    </AlertDescription>
-    <AlertAction className="min-w-0">{action}</AlertAction>
-  </Alert>
-);
-
-const SPECTATOR = "Tu suis ce jam en spectateur, sans l'entendre.";
-
-interface SpectatorNoticeProps {
-  readonly jamId: string;
-}
-
-const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
-  const queryClient = useQueryClient();
-  const status = useQuery(
-    orpc.providers.status.queryOptions({
-      meta: INLINE_ERROR,
-      retry: retryUnlessRefused,
-    })
-  );
-  const listen = useMutation(
-    orpc.jam.setProvider.mutationOptions({
-      onSuccess: () => {
-        queryClient.invalidateQueries({
-          queryKey: orpc.jam.get.queryKey({ input: { jamId } }),
-        });
-      },
-    })
-  );
-
-  const linked = status.data
-    ? SERVICES.find(
-        (service) =>
-          status.data[service.id].enabled && status.data[service.id].linked
-      )
-    : undefined;
-  const { mutate } = listen;
-  const { refetch: refetchStatus } = status;
-  // `logo` is the service's name in the database, which the jam stores.
-  const provider = linked?.logo;
-  const handleListen = useCallback(() => {
-    if (provider) {
-      mutate({ jamId, provider });
-    }
-  }, [jamId, mutate, provider]);
-  const handleRetryStatus = useCallback(() => {
-    refetchStatus();
-  }, [refetchStatus]);
-
-  if (status.isError) {
-    return (
-      <LoadFailure onRetry={handleRetryStatus} retrying={status.isFetching}>
-        Tes services n'ont pas pu être chargés.
-      </LoadFailure>
-    );
-  }
-  if (!status.isSuccess) {
-    return (
-      <NoticeFrame
-        action={<Skeleton className="h-6 w-28" />}
-        description={SPECTATOR}
-        title={<Skeleton className="h-5 w-48 max-w-full" />}
-      />
-    );
-  }
-  if (!linked) {
-    return (
-      <NoticeFrame
-        action={
-          <Button
-            className="max-w-full"
-            nativeButton={false}
-            render={
-              <Link search={{ redirect: `/jams/${jamId}` }} to="/onboarding" />
-            }
-            size="xs"
-          >
-            <span className="truncate">Lier un service</span>
-          </Button>
-        }
-        description={SPECTATOR}
-        title="Lie un service pour écouter"
-      />
-    );
-  }
-
-  const isSwitching = listen.isPending || listen.isSuccess;
-
-  return (
-    <NoticeFrame
-      action={
-        <Button
-          className="max-w-full"
-          disabled={isSwitching}
-          onClick={handleListen}
-          size="xs"
-          type="button"
-        >
-          {isSwitching ? (
-            <Spinner
-              aria-hidden="true"
-              className="size-3"
-              data-icon="inline-start"
-            />
-          ) : (
-            <HeadphonesIcon aria-hidden="true" data-icon="inline-start" />
-          )}
-          <span className="truncate">Écouter avec {linked.name}</span>
-        </Button>
-      }
-      description="Tu suis encore ce jam en spectateur, sans l'entendre."
-      title={`${linked.name} est lié à ton compte`}
-    >
-      {listen.isError ? (
-        <p className={cn("text-destructive", REVEAL)} role="alert">
-          {failureCause(listen.error, "Le changement a échoué. Réessaie.")}
-        </p>
-      ) : null}
-    </NoticeFrame>
-  );
-};
 
 export interface JamRoomProps {
   readonly jamId: string;
@@ -295,14 +148,7 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       </RoomColumn>
     );
   }
-  if (!jam.isSuccess) {
-    return (
-      <RoomColumn>
-        <JamRoomSkeleton />
-      </RoomColumn>
-    );
-  }
-  if (jam.data.status === "ended") {
+  if (jam.data?.status === "ended") {
     return (
       <RoomColumn>
         <JamClosed icon={CircleOffIcon} title="Ce jam est terminé">
@@ -312,38 +158,62 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
     );
   }
 
-  const { hostMemberId, inviteCode, member, memberCount, name } = jam.data;
+  // Each region holds its own placeholder until the jam is known, and the
+  // queue is asked for alongside the jam instead of after it.
+  const room = jam.data;
+  const viewer = room
+    ? {
+        isHost: room.member.id === room.hostMemberId,
+        provider: room.member.provider,
+      }
+    : undefined;
 
   return (
-    <RoomColumn>
-      <header className="flex flex-col gap-0.5">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h2 className="text-xl leading-7 font-semibold tracking-tight text-balance">
-            {name}
-          </h2>
-          <Badge className="max-w-full" variant="outline">
-            <span className="truncate">{ROLE_LABELS[member.role]}</span>
-          </Badge>
+    <RoomColumn wide>
+      {room ? (
+        <header className="flex flex-col gap-0.5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 className="text-xl leading-7 font-semibold tracking-tight text-balance">
+              {room.name}
+            </h2>
+            <Badge className="max-w-full" variant="outline">
+              <span className="truncate">{ROLE_LABELS[room.member.role]}</span>
+            </Badge>
+          </div>
+          <p className="text-muted-foreground text-sm tabular-nums">
+            {participants(room.memberCount)}
+          </p>
+        </header>
+      ) : (
+        <RoomHeaderSkeleton />
+      )}
+      {room && !room.member.provider ? <SpectatorNotice jamId={jamId} /> : null}
+      <div className="grid items-start gap-4 lg:grid-cols-3">
+        <div className="min-w-0 lg:col-span-2">
+          <QueuePanel jamId={jamId} viewer={viewer} />
         </div>
-        <p className="text-muted-foreground text-sm tabular-nums">
-          {participants(memberCount)}
-        </p>
-      </header>
-      {member.provider ? null : <SpectatorNotice jamId={jamId} />}
-      <Frame spacing="default">
-        <FrameHeader>
-          <FrameTitle>
-            <h3>Invitation</h3>
-          </FrameTitle>
-        </FrameHeader>
-        <FramePanel>
-          <InvitePanel code={inviteCode}>
-            {member.id === hostMemberId ? (
-              <RegenerateInvite jamId={jamId} onCodeChange={handleCodeChange} />
-            ) : null}
-          </InvitePanel>
-        </FramePanel>
-      </Frame>
+        <Frame className="min-w-0" spacing="sm">
+          <FrameHeader>
+            <FrameTitle>
+              <h3>Invitation</h3>
+            </FrameTitle>
+          </FrameHeader>
+          <FramePanel>
+            {room ? (
+              <InvitePanel aside code={room.inviteCode}>
+                {viewer?.isHost ? (
+                  <RegenerateInvite
+                    jamId={jamId}
+                    onCodeChange={handleCodeChange}
+                  />
+                ) : null}
+              </InvitePanel>
+            ) : (
+              <InviteSkeleton />
+            )}
+          </FramePanel>
+        </Frame>
+      </div>
     </RoomColumn>
   );
 };

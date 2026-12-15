@@ -2,14 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@unisson/ui/components/button";
 import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@unisson/ui/components/empty";
-import {
   Item,
   ItemActions,
   ItemContent,
@@ -20,10 +12,10 @@ import { AudioLinesIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import { useCallback } from "react";
 
 import { Badge } from "@/components/reui/badge";
-import { IconStack } from "@/components/reui/icon-stack";
 import { orpc } from "@/utils/orpc";
 
 import { formatDay, participants, ROLE_LABELS } from "./format";
+import { ListEmpty } from "./list-empty";
 import { LoadFailure } from "./load-failure";
 import { INLINE_ERROR } from "./request";
 
@@ -57,33 +49,18 @@ interface JamListEmptyProps {
 }
 
 const JamListEmpty = ({ onCreate }: JamListEmptyProps) => (
-  <Empty className="gap-7 border-0 px-0 py-8 md:px-0 md:py-12">
-    <EmptyHeader className="max-w-md gap-4">
-      <EmptyMedia className="mb-0">
-        <IconStack aria-hidden="true" className="h-24 w-22">
-          <AudioLinesIcon className="size-5" />
-        </IconStack>
-      </EmptyMedia>
-
-      <div className="flex flex-col items-center gap-2">
-        <EmptyTitle className="text-2xl font-semibold tracking-tight">
-          Aucun jam pour l'instant
-        </EmptyTitle>
-        <EmptyDescription className="max-w-100 text-sm/relaxed">
-          Crée ton premier jam, puis invite tes amis avec un lien ou un QR code.
-        </EmptyDescription>
-      </div>
-    </EmptyHeader>
-
-    <EmptyContent className="max-w-none gap-0">
-      <div className="flex w-full flex-wrap items-center justify-center gap-2">
-        <Button className="max-w-full" onClick={onCreate} type="button">
-          <PlusIcon aria-hidden="true" data-icon="inline-start" />
-          <span className="truncate">Créer un jam</span>
-        </Button>
-      </div>
-    </EmptyContent>
-  </Empty>
+  <ListEmpty
+    action={
+      <Button className="max-w-full" onClick={onCreate} type="button">
+        <PlusIcon aria-hidden="true" data-icon="inline-start" />
+        <span className="truncate">Créer un jam</span>
+      </Button>
+    }
+    icon={AudioLinesIcon}
+    title="Aucun jam pour l'instant"
+  >
+    Crée ton premier jam, puis invite tes amis avec un lien ou un QR code.
+  </ListEmpty>
 );
 
 export interface JamListProps {
