@@ -19,19 +19,23 @@ export const normalize = (text: string) =>
 const tokens = (title: string) =>
   new Set(normalize(title).split(" ").filter(Boolean));
 
+const durationWindowMs = 5000;
+
 export const scoreCandidate = (canonical: Recording, candidate: Recording) => {
   const left = tokens(canonical.title);
   const right = tokens(candidate.title);
-  const unionSize = left.union(right).size;
-  const similarity = unionSize ? left.intersection(right).size / unionSize : 0;
+  const shared = left.intersection(right).size;
+  const unionSize = Math.max(1, left.union(right).size);
   const artist = normalize(canonical.artist);
   const artistMatch = artist && normalize(candidate.artist).includes(artist);
   const delta = Math.abs(canonical.durationMs - candidate.durationMs);
-  return (
-    0.5 * similarity +
-    (artistMatch ? 0.3 : 0) +
-    0.2 * Math.max(0, 1 - delta / 5000)
-  );
+  // Keep the 5:3:2 weights integral until the final division so exact
+  // threshold scores cannot round down when the components are added.
+  const scale = unionSize * durationWindowMs;
+  const titlePoints = 5 * shared * durationWindowMs;
+  const artistPoints = artistMatch ? 3 * scale : 0;
+  const durationPoints = 2 * Math.max(0, durationWindowMs - delta) * unionSize;
+  return (titlePoints + artistPoints + durationPoints) / (10 * scale);
 };
 
 export const pickBest = <T extends Recording>(

@@ -40,6 +40,26 @@ test("Jaccard counts distinct tokens; 0.75 passes but just below fails", () => {
   expect(pickBest(original, [{ ...half, durationMs: 180_001 }])).toBeNull();
 });
 
+const seven = { ...original, title: "One two three four five six seven" };
+const ten = { ...seven, title: `${seven.title} eight nine ten` };
+
+test.each([2500, -2500])("score exactement 0,75 accepté (%i ms)", (delta) => {
+  const candidate = { ...ten, durationMs: seven.durationMs + delta };
+  expect(scoreCandidate(seven, candidate)).toBe(0.75);
+  expect(pickBest(seven, [candidate])).toBe(candidate);
+});
+
+test("score juste sous le seuil refusé à 2501 ms", () => {
+  const candidate = { ...ten, durationMs: seven.durationMs + 2501 };
+  expect(scoreCandidate(seven, candidate)).toBe(0.749_96);
+  expect(pickBest(seven, [candidate])).toBeNull();
+});
+
+test("la contribution de durée reste nulle au-delà de 5000 ms", () => {
+  const longer = { ...original, durationMs: original.durationMs + 7000 };
+  expect(scoreCandidate(original, longer)).toBe(0.8);
+});
+
 test("selects the highest score, retaining provider metadata", () => {
   const best = { ...original, id: "winner", durationMs: 182_500 };
   expect(scoreCandidate(original, best)).toBeCloseTo(0.9);
