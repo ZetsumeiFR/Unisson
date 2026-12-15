@@ -22,6 +22,16 @@
       "cache": false,
       "persistent": true
     },
+    "desktop:dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "desktop:build": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["*"]
+    },
     "start": {
       "dependsOn": ["build"],
       "cache": false,

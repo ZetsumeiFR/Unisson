@@ -9,6 +9,7 @@
 **/.svelte-kit
 **/.astro
 **/.turbo
+**/target
 .turbo
 
 **/.wrangler
