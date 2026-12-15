@@ -3,12 +3,55 @@ import { provider, providerLink } from "@unisson/db/schema/unisson";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
+import type { Context } from "../context";
 import { getServices } from "../context";
 import { protectedProcedure } from "../index";
+import { createAppleDeveloperToken } from "../providers/apple-token";
 import { providerMessages } from "../providers/messages";
 import { verifySpotify } from "../providers/spotify-account";
 
+const requireApple = (context: Context) => {
+  const { apple, env } = getServices(context);
+  if (!(env.appleEnabled && apple)) {
+    throw new ORPCError("FORBIDDEN");
+  }
+  return apple;
+};
+
+const storefront = /^[a-z]{2}$/u;
+
 export const providersRouter = {
+  apple: {
+    developerToken: protectedProcedure.handler(({ context }) =>
+      createAppleDeveloperToken({
+        ...requireApple(context),
+        nowSec: Math.floor(Date.now() / 1000),
+      })
+    ),
+    markLinked: protectedProcedure
+      .input(z.strictObject({ storefront: z.string().regex(storefront) }))
+      .handler(async ({ context, input }) => {
+        requireApple(context);
+        const values = {
+          appleStorefront: input.storefront,
+          status: "linked" as const,
+          errorCode: null,
+        };
+        await context.db
+          .insert(providerLink)
+          .values({
+            id: crypto.randomUUID(),
+            userId: context.session.user.id,
+            provider: "apple_music",
+            ...values,
+          })
+          .onConflictDoUpdate({
+            target: [providerLink.userId, providerLink.provider],
+            set: values,
+          });
+        return { linked: true };
+      }),
+  },
   status: protectedProcedure.handler(async ({ context }) => {
     const { env } = getServices(context);
     const links = await context.db

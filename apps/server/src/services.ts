@@ -29,6 +29,18 @@ const getSpotifyAccessToken = createSpotifyTokenReader(
 );
 
 export const services: Services = {
+  apple:
+    ENV.APPLE_MUSIC_ENABLED &&
+    ENV.APPLE_KEY_ID &&
+    ENV.APPLE_TEAM_ID &&
+    ENV.APPLE_PRIVATE_KEY_BASE64
+      ? {
+          keyId: ENV.APPLE_KEY_ID,
+          teamId: ENV.APPLE_TEAM_ID,
+          privateKeyBase64: ENV.APPLE_PRIVATE_KEY_BASE64,
+          origin: new URL(ENV.BETTER_AUTH_URL).origin,
+        }
+      : undefined,
   env: {
     spotifyEnabled: ENV.SPOTIFY_ENABLED,
     appleEnabled: ENV.APPLE_MUSIC_ENABLED,

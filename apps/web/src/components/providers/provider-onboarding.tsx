@@ -14,8 +14,9 @@ import {
   StepSkeleton,
 } from "./onboarding-states";
 import { ChooseStep, ConnectStep, ReadyStep } from "./onboarding-steps";
-import type { ServiceId } from "./services";
+import type { Service, ServiceId } from "./services";
 import { SERVICES } from "./services";
+import { useAppleLink } from "./use-apple-link";
 import { useSpotifyLink } from "./use-spotify-link";
 
 const route = getRouteApi("/_auth/onboarding");
@@ -26,6 +27,53 @@ const INLINE_ERROR = { inlineError: true } as const;
 const WizardCard = ({ children }: { readonly children: ReactNode }) => (
   <Card className="mx-auto w-full max-w-lg wrap-anywhere">{children}</Card>
 );
+
+const AppleStep = ({
+  continueLabel,
+  linked,
+  onLeave,
+  service,
+}: {
+  readonly continueLabel: string;
+  readonly linked: boolean;
+  readonly onLeave: () => void;
+  readonly service: Service;
+}) => {
+  const apple = useAppleLink();
+  const notice = apple.message ? (
+    <ProviderAlert
+      failure={{ message: apple.message, retry: false }}
+      onRetry={apple.connect}
+      title={
+        linked ? "Déconnexion impossible" : "Liaison Apple Music impossible"
+      }
+    />
+  ) : null;
+  if (linked) {
+    return (
+      <ReadyStep
+        accountName={null}
+        busy={apple.busy}
+        continueLabel={continueLabel}
+        notice={notice}
+        onContinue={onLeave}
+        onDisconnect={apple.disconnect}
+        service={service}
+      />
+    );
+  }
+  return (
+    <ConnectStep
+      busy={apple.busy}
+      notice={notice}
+      onConnect={apple.connect}
+      onSkip={onLeave}
+      retry={apple.retry}
+      service={service}
+      verifying={false}
+    />
+  );
+};
 
 /**
  * The three-step provider wizard. The step is not stored: the URL says which
@@ -91,14 +139,37 @@ export const ProviderOnboarding = () => {
     );
   }
 
-  const linked = SERVICES.find((service) => status.data[service.id].linked);
+  const enabled = SERVICES.filter(
+    (service) => config.data.providers[service.id]
+  );
+  const linked = enabled.find((service) => status.data[service.id].linked);
+  const requested = search.service ?? search.linked ?? search.linkError;
+  const current = enabled.find((service) => service.id === requested);
+  const selected = linked ?? current;
+  const continueLabel = redirect ? "Continuer" : "Ouvrir le tableau de bord";
+  if (selected?.id === "apple") {
+    return (
+      <WizardCard>
+        <OnboardingProgress
+          onBack={linked ? undefined : goBack}
+          step={linked ? 3 : 2}
+        />
+        <AppleStep
+          continueLabel={continueLabel}
+          linked={Boolean(linked)}
+          onLeave={leave}
+          service={selected}
+        />
+      </WizardCard>
+    );
+  }
   if (linked) {
     return (
       <WizardCard>
         <OnboardingProgress step={3} />
         <ReadyStep
           accountName={status.data[linked.id].displayName}
-          continueLabel={redirect ? "Continuer" : "Ouvrir le tableau de bord"}
+          continueLabel={continueLabel}
           onContinue={leave}
           service={linked}
         />
@@ -106,11 +177,6 @@ export const ProviderOnboarding = () => {
     );
   }
 
-  const enabled = SERVICES.filter(
-    (service) => config.data.providers[service.id]
-  );
-  const requested = search.service ?? search.linked ?? search.linkError;
-  const current = enabled.find((service) => service.id === requested);
   const notice = spotify.failure ? (
     <ProviderAlert
       failure={spotify.failure}

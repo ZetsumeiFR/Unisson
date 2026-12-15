@@ -178,6 +178,73 @@ test("public flags and authenticated provider procedures", async () => {
   ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 });
 
+test("Apple requires authentication, enabled service and credentials", async () => {
+  const anonymous = client(false).providers.apple;
+  await expect(anonymous.developerToken()).rejects.toMatchObject({
+    status: 401,
+  });
+  await expect(
+    anonymous.markLinked({ storefront: "fr" })
+  ).rejects.toMatchObject({ status: 401 });
+  const { apple } = client(false, "user").providers;
+  await expect(apple.developerToken()).rejects.toMatchObject({ status: 403 });
+  await expect(apple.markLinked({ storefront: "fr" })).rejects.toMatchObject({
+    status: 403,
+  });
+});
+
+test("Apple browser JWT, storefront upsert, status and unlink", async () => {
+  const { userId } = await signUp();
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const key = await crypto.subtle.exportKey("pkcs8", pair.privateKey);
+  const apple = {
+    origin,
+    keyId: "TESTKEY123",
+    teamId: "TESTTEAM12",
+    privateKeyBase64: Buffer.from(key).toString("base64"),
+  };
+  const configured = (enabled: boolean) =>
+    createRouterClient(appRouter, {
+      context: {
+        ...testContext({ db, userId }),
+        services: { ...services(!enabled), apple },
+      },
+    }).providers;
+  await expect(configured(false).apple.developerToken()).rejects.toMatchObject({
+    code: "FORBIDDEN",
+  });
+  const rpc = configured(true);
+  const token = await rpc.apple.developerToken();
+  const [header = "", payload = ""] = token.split(".");
+  expect(JSON.parse(Buffer.from(header, "base64url").toString())).toEqual({
+    alg: "ES256",
+    kid: apple.keyId,
+  });
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+  expect(claims).toMatchObject({ iss: apple.teamId, origin: [origin] });
+  expect(claims.exp - claims.iat).toBe(86_400);
+  await expect(
+    rpc.apple.markLinked({ storefront: "invalid" })
+  ).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+  });
+  await rpc.apple.markLinked({ storefront: "us" });
+  await rpc.apple.markLinked({ storefront: "fr" });
+  expect(await db.select().from(providerLink)).toMatchObject([
+    { userId, provider: "apple_music", appleStorefront: "fr" },
+  ]);
+  expect((await rpc.status()).apple.linked).toBe(true);
+  expect((await client(false, "other").providers.status()).apple.linked).toBe(
+    false
+  );
+  await rpc.unlink({ provider: "apple_music" });
+  expect((await rpc.status()).apple.linked).toBe(false);
+});
+
 test("disabled Spotify never makes a request even with an existing account", async () => {
   const { userId } = await signUp();
   await insertAccount(userId);

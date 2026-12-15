@@ -1,7 +1,10 @@
 import type { Session } from "@unisson/auth";
 import type { Database } from "@unisson/db";
 
+import type { AppleCredentials } from "./providers/apple-token";
+
 export interface Services {
+  apple?: AppleCredentials & { origin: string };
   env: {
     spotifyEnabled: boolean;
     appleEnabled: boolean;

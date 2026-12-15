@@ -25,16 +25,18 @@ import { SERVICES } from "./services";
 export interface ProviderAlertProps {
   readonly failure: ProviderFailure;
   readonly onRetry: () => void;
+  readonly title?: string;
 }
 
-/** Why the last attempt to link Spotify did not go through. */
-export const ProviderAlert = ({ failure, onRetry }: ProviderAlertProps) => (
+export const ProviderAlert = ({
+  failure,
+  onRetry,
+  title = "Liaison Spotify impossible",
+}: ProviderAlertProps) => (
   <Alert className={REVEAL} variant="destructive">
     <CircleAlertIcon aria-hidden="true" />
     {/* The stock title clamps to one line, which cuts it on a narrow card. */}
-    <AlertTitle className="line-clamp-none">
-      Liaison Spotify impossible
-    </AlertTitle>
+    <AlertTitle className="line-clamp-none">{title}</AlertTitle>
     {/* Muted text on the red tint falls just under 4.5:1 in the light theme. */}
     <AlertDescription className="text-foreground">
       <p className="text-pretty">{failure.message}</p>
@@ -132,8 +134,7 @@ export const NoServiceStep = ({ notice, onSkip }: NoServiceStepProps) => (
         </AlertTitle>
         <AlertDescription>
           <p className="text-pretty">
-            L'administrateur de cette instance doit activer Spotify, Apple Music
-            ou YouTube Music.
+            L'administrateur de cette instance doit activer un service musical.
           </p>
         </AlertDescription>
       </Alert>

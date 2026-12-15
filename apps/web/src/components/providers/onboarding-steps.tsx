@@ -167,7 +167,7 @@ export const ChooseStep = ({
 };
 
 const CONNECT_DESCRIPTIONS: Record<ServiceId, string> = {
-  apple: "La liaison d'Apple Music n'est pas encore disponible.",
+  apple: "Autorise Unisson à piloter la lecture sur Apple Music.",
   spotify: "Autorise Unisson à piloter la lecture sur Spotify.",
   youtube: "L'appairage de l'agent Windows n'est pas encore disponible.",
 };
@@ -179,6 +179,7 @@ export interface ConnectStepProps {
   /** Absent while the service cannot be linked yet. */
   readonly onConnect?: () => void;
   readonly onSkip: () => void;
+  readonly retry?: boolean;
   readonly service: Service;
   /** The account is being checked after the return from the service. */
   readonly verifying: boolean;
@@ -189,6 +190,7 @@ export const ConnectStep = ({
   notice,
   onConnect,
   onSkip,
+  retry,
   service,
   verifying,
 }: ConnectStepProps) => {
@@ -248,7 +250,9 @@ export const ConnectStep = ({
               ref={iconRef}
             />
           )}
-          <span className="truncate">{service.connectLabel}</span>
+          <span className="truncate">
+            {retry ? "Réessayer" : service.connectLabel}
+          </span>
         </Button>
         <SkipButton onSkip={onSkip} />
       </CardFooter>
@@ -259,15 +263,21 @@ export const ConnectStep = ({
 export interface ReadyStepProps {
   /** The linked account's display name, when the service gave one. */
   readonly accountName: string | null;
+  readonly busy?: boolean;
   readonly continueLabel: string;
+  readonly notice?: ReactNode;
   readonly onContinue: () => void;
+  readonly onDisconnect?: () => void;
   readonly service: Service;
 }
 
 export const ReadyStep = ({
   accountName,
+  busy,
   continueLabel,
+  notice,
   onContinue,
+  onDisconnect,
   service,
 }: ReadyStepProps) => (
   <>
@@ -292,11 +302,23 @@ export const ReadyStep = ({
           Unisson lancera la lecture sur ce compte.
         </p>
       </div>
+      {notice}
     </CardContent>
-    <CardFooter>
+    <CardFooter className="flex-col gap-2">
       <Button className="w-full" onClick={onContinue} type="button">
         <span className="truncate">{continueLabel}</span>
       </Button>
+      {onDisconnect ? (
+        <Button
+          className="w-full"
+          disabled={busy}
+          onClick={onDisconnect}
+          type="button"
+          variant="ghost"
+        >
+          Déconnecter {service.name}
+        </Button>
+      ) : null}
     </CardFooter>
   </>
 );
