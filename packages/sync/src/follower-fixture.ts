@@ -1,6 +1,9 @@
 import type { Capabilities, Observation, ProviderCommand } from "./adapter";
+import type { RoomState } from "./authority";
+import { fastForward, reduce } from "./authority";
 import type { FollowerMemory, FollowerTarget } from "./follower";
 import { decide } from "./follower";
+import type { PlaybackState } from "./playback";
 import type { Binding } from "./protocol";
 import { FakeClock, FakeProvider } from "./testing";
 
@@ -45,6 +48,101 @@ export const targetAt = (
 
 export const first = targetAt(song, "a", 0, 1);
 export const next = targetAt(incoming, "b", 213_000, 2);
+
+export interface ActiveTarget extends FollowerTarget {
+  readonly binding: Binding;
+  readonly playback: Exclude<PlaybackState, { status: "idle" }>;
+}
+
+const item = (id: string) => ({
+  id,
+  trackId: id,
+  addedByMemberId: "host",
+  canonicalDurationMs: first.playback.canonicalDurationMs,
+});
+
+// Generate revisions with the room authority, including its natural-end tie
+// rule. No provider event is used to change the room's schedule.
+export const hostTimeline = () => {
+  let state: RoomState = {
+    epoch: "test",
+    jamId: "jam",
+    hostMemberId: "host",
+    playback: first.playback,
+    queue: {
+      current: item("a"),
+      upcoming: ["b", "c", "d", "e"].map(item),
+      version: 1,
+    },
+    members: [
+      {
+        id: "host",
+        joinOrdinal: 1,
+        openStreams: 1,
+        activeUntilMs: 0,
+        displayName: "Host",
+        provider: "spotify",
+        follow: "on",
+        sync: "synced",
+        syncReason: null,
+      },
+    ],
+    seq: 0,
+    receipts: new Map(),
+  };
+  const bindings = new Map([
+    ["a", song],
+    ["b", incoming],
+    ["c", recording("third")],
+    ["d", recording("fourth")],
+    ["e", recording("fifth")],
+  ]);
+  const target = (): ActiveTarget => {
+    const { playback } = state;
+    const binding = bindings.get(playback.currentItemId ?? "");
+    if (!binding || playback.status === "idle") {
+      throw new Error("Unexpected end of fixture queue");
+    }
+    return { binding, playback, clock: first.clock };
+  };
+  const advance = (at: number) => {
+    ({ state } = fastForward(state, at));
+    return target();
+  };
+  const revise = (at: number, action: number | "pause" | "play" | "next") => {
+    const { playbackRev, currentItemId } = state.playback;
+    const operation =
+      typeof action === "number"
+        ? { op: "seek" as const, positionMs: action }
+        : { op: action };
+    const turn = reduce(
+      state,
+      {
+        ...operation,
+        memberId: "host",
+        jamId: state.jamId,
+        commandId: `host-${state.seq}`,
+        expect: { playbackRev, currentItemId },
+      },
+      at
+    );
+    if (turn.events.some((event) => event.type === "error")) {
+      throw new Error(`Invalid host operation ${action} at ${at}`);
+    }
+    ({ state } = turn);
+    return target();
+  };
+  const deadline = () => {
+    const { playback } = target();
+    const { effects } = fastForward(state, playback.anchorServerTimeMs);
+    const timer = effects.find((effect) => effect.type === "armTimer");
+    if (!timer) {
+      throw new Error("Expected a playing room with an armed boundary");
+    }
+    return timer.deadlineMs;
+  };
+  return { target, advance, revise, deadline };
+};
 
 // ACKs and physical effects are deliberately independent: a new observation
 // can be requested at exactly the instant of dispatch.

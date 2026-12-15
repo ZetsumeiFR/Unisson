@@ -16,7 +16,8 @@ interface Claim {
 }
 
 interface Autoplay {
-  readonly ref: ProviderRef;
+  readonly observed: Identified;
+  readonly recheck: boolean;
   readonly untilMs: number;
 }
 
@@ -52,6 +53,7 @@ interface Launch extends Claim {
 
 interface Measured {
   readonly followsRoom: boolean;
+  readonly playbackRev: number;
   readonly sample: Observation;
 }
 
@@ -137,8 +139,16 @@ const foreignIdentity = (
 ): Ownership => {
   const { claim, autoplay } = owner;
   if (autoplay && sample.measuredAtMs < autoplay.untilMs) {
-    if (same(sample.track, autoplay.ref)) {
-      return { kind: "owned", claim, transport: "released", autoplay };
+    if (
+      same(sample.track, autoplay.observed.track) &&
+      (!autoplay.recheck || uninterrupted(autoplay.observed, sample))
+    ) {
+      return {
+        kind: "owned",
+        claim,
+        transport: "released",
+        autoplay: { ...autoplay, observed: sample },
+      };
     }
     // A second selection in the tail is not the autoplay we observed.
   } else if (
@@ -157,7 +167,11 @@ const foreignIdentity = (
     return {
       kind: "owned",
       claim,
-      autoplay: { ref: sample.track, untilMs: Number.POSITIVE_INFINITY },
+      autoplay: {
+        observed: sample,
+        recheck: false,
+        untilMs: Number.POSITIVE_INFINITY,
+      },
       transport: "released",
     };
   }
@@ -178,7 +192,7 @@ const observeTransport = (owner: Ownership, sample: Observation): Ownership => {
   }
   // An ambiguous report cannot invent a new identity or erase the last
   // known one. It can still make a transport command unsafe.
-  if (same(sample.track, owner.autoplay?.ref ?? null)) {
+  if (same(sample.track, owner.autoplay?.observed.track ?? null)) {
     return owner;
   }
   if (sample.phase === "ended" && same(sample.track, owner.claim.ref)) {
@@ -232,7 +246,11 @@ const request = (owner: Ownership, claim: Launch): Ownership => {
     if (owner.autoplay) {
       return {
         ...owner,
-        autoplay: { ...owner.autoplay, untilMs: claim.effectAt },
+        autoplay: {
+          ...owner.autoplay,
+          recheck: false,
+          untilMs: claim.effectAt,
+        },
       };
     }
     return { kind: "owned", claim, transport: "active" };
@@ -240,16 +258,25 @@ const request = (owner: Ownership, claim: Launch): Ownership => {
   return { kind: "requested", claim };
 };
 
+const sameRecording = (previous: Timeline, next: Timeline) =>
+  previous.playback.currentItemId === next.playback.currentItemId &&
+  same(previous.binding, next.binding);
+
 const continuous = (previous: Timeline, next: Timeline) => {
   const { playback } = next;
   return (
     playback.status !== "idle" &&
-    previous.playback.currentItemId === playback.currentItemId &&
-    same(previous.binding, next.binding) &&
+    sameRecording(previous, next) &&
     positionAt(previous.playback, playback.anchorServerTimeMs) ===
       playback.anchorPositionMs
   );
 };
+
+// Compare the two anchors at the host's effective time, not the last poll.
+// A redundant revision is not a launch; a position change is a new target.
+export const redirectsPlayback = (previous: Timeline, next: Timeline) =>
+  previous.playback.status !== next.playback.status ||
+  !continuous(previous, next);
 
 const currentClaim = (claim: Claim, timeline: Timeline) =>
   claim.item === timeline.playback.currentItemId &&
@@ -257,25 +284,41 @@ const currentClaim = (claim: Claim, timeline: Timeline) =>
 
 const carryProgress = (frame: Frame, next: Timeline): Progress => {
   const { timeline, progress } = frame;
-  // Only ownership can outlive an occurrence. Neither a pending start nor
-  // an observed end says anything about a different item or binding.
-  if (
-    timeline.playback.currentItemId !== next.playback.currentItemId ||
-    !same(timeline.binding, next.binding)
-  ) {
+  // An early local end survives a pause and resume at the same position.
+  // A seek, even on the same recording, replaces the progress expectation.
+  if (!continuous(timeline, next)) {
     return "unstarted";
   }
-  if (progress === "ended" && !continuous(timeline, next)) {
-    return "tracking";
+  if (
+    progress !== "ended" &&
+    timeline.playback.status !== next.playback.status
+  ) {
+    return "unstarted";
   }
   return progress;
 };
 
-const carryOwner = ({ owner, timeline }: Frame, next: Timeline): Ownership => {
+const withinTail = (frame: Frame, next: Timeline) => {
+  const { playback, binding } = next;
+  const { timeline } = frame;
+  return (
+    playback.status !== "idle" &&
+    binding !== null &&
+    sameRecording(timeline, next) &&
+    playback.anchorPositionMs >= binding.providerDurationMs &&
+    playback.anchorPositionMs < playback.canonicalDurationMs &&
+    inTail(frame, playback.anchorServerTimeMs - timeline.offsetMs)
+  );
+};
+
+const carryOwner = (frame: Frame, next: Timeline): Ownership => {
+  const { owner, timeline } = frame;
   if (owner.kind !== "owned" && owner.kind !== "suspect") {
     return owner;
   }
-  if (continuous(timeline, next)) {
+  // Moving the room clock within the same local tail does not restart
+  // the listener's player or erase an observed autoplay title.
+  if (continuous(timeline, next) || withinTail(frame, next)) {
     return owner;
   }
   // A discontinuous seek can create a new tail. Keep the command freeze
@@ -284,6 +327,14 @@ const carryOwner = ({ owner, timeline }: Frame, next: Timeline): Ownership => {
     owner.kind === "suspect" ? { ...owner, interrupted: true } : owner;
   if (!owner.autoplay) {
     return carried;
+  }
+  // The host can rewind while a poll or the clock is unavailable. Recheck
+  // physical continuity until the replacement play is actually issued.
+  if (sameRecording(timeline, next)) {
+    return {
+      ...carried,
+      autoplay: { ...owner.autoplay, recheck: true },
+    };
   }
   const prior = timeline.playback;
   const { playback } = next;
@@ -311,7 +362,7 @@ const advance = (frame: Frame, change: Change): Frame => {
     const repeated =
       prior && same(frame.observed?.sample.track ?? null, change.ref);
     const outgoing =
-      prior && prior.item !== change.item && same(prior.ref, change.ref)
+      prior && frame.progress === "unstarted" && same(prior.ref, change.ref)
         ? prior
         : null;
     return {
@@ -467,11 +518,11 @@ const priorRun = (
     // The room alone can corroborate an early end, never the outgoing player.
     return binding.providerDurationMs > room + ROOM_POSITION_TOLERANCE_MS;
   }
-  // Cached terminal reports can outlive even the first fresh progress event.
-  // An end must be reachable from the room or from the player's own progress
-  // within the same drift allowance, including players that reset to zero.
+  // Old physical samples can distinguish replays, but cannot corroborate
+  // a terminal report against a different room anchor.
   const local =
-    observed && same(observed.sample.track, binding)
+    observed?.playbackRev === playback.playbackRev &&
+    same(observed.sample.track, binding)
       ? project(observed.sample, sample.measuredAtMs)
       : 0;
   const end =
@@ -519,7 +570,7 @@ const measured = (
   const followsRoom =
     same(sample.track, binding) &&
     Math.abs(sample.positionMs - expected) <= ROOM_POSITION_TOLERANCE_MS;
-  return { sample, followsRoom };
+  return { sample, followsRoom, playbackRev: playback.playbackRev };
 };
 
 export const observeIdentity = (

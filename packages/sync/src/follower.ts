@@ -10,6 +10,7 @@ import {
   observeIdentity,
   played,
   present,
+  redirectsPlayback,
   revise,
   same,
 } from "./follower-identity";
@@ -123,8 +124,7 @@ const prepare = (
     rejoin ||
     changed ||
     resolved ||
-    (revised && memory.sync === "waitingTail") ||
-    prior.playback.status !== playback.status
+    (revised && redirectsPlayback(prior, timeline))
   ) {
     state.start = "transport";
   }
