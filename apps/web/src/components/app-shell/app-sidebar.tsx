@@ -19,6 +19,9 @@ import {
   SettingsIcon,
 } from "lucide-react";
 
+/** The kit's own labels for these controls are English. */
+export const SIDEBAR_TOGGLE_LABEL = "Afficher ou masquer la barre latérale";
+
 interface NavItem {
   readonly href: string;
   readonly icon: typeof LayoutDashboardIcon;
@@ -99,7 +102,10 @@ export const AppSidebar = () => {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarRail />
+      <SidebarRail
+        aria-label={SIDEBAR_TOGGLE_LABEL}
+        title={SIDEBAR_TOGGLE_LABEL}
+      />
     </Sidebar>
   );
 };

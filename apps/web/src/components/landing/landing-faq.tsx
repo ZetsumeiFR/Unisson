@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@unisson/ui/lib/utils";
 
+import { INLINE_ERROR } from "@/components/jams/request";
 import { orpc } from "@/utils/orpc";
 
 import { LandingSection } from "./landing-section";
@@ -8,7 +9,6 @@ import { LandingSection } from "./landing-section";
 interface FaqItem {
   readonly answer: string;
   readonly id: string;
-  /** Shown only when this provider is enabled on the instance. */
   readonly provider?: "spotify" | "apple" | "youtube";
   readonly question: string;
 }
@@ -43,7 +43,7 @@ const FAQ_ITEMS: readonly FaqItem[] = [
 ];
 
 export const LandingFaq = () => {
-  const config = useQuery(orpc.config.get.queryOptions());
+  const config = useQuery(orpc.config.get.queryOptions({ meta: INLINE_ERROR }));
   const providers = config.data?.providers;
   const items = FAQ_ITEMS.filter(
     (item) => !item.provider || providers?.[item.provider]
@@ -58,7 +58,6 @@ export const LandingFaq = () => {
         Questions fréquentes
       </h2>
 
-      {/* An open, separated two-column grid (no box). */}
       <div className="border-border/60 grid border-t md:grid-cols-2">
         {items.map((item, index) => (
           <div

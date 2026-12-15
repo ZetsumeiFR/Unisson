@@ -22,23 +22,18 @@ const callbackUrl = (
 };
 
 export interface SpotifyLinkOptions {
-  /** `?error=` of a refused link. */
+  /** Spotify is the service being linked: its failure and pending state show nowhere else. */
+  readonly active: boolean;
   readonly callbackError: string | undefined;
-  /** What `providers.status` reports; `undefined` until it has answered. */
   readonly linked: boolean | undefined;
-  /** The browser came back from Spotify with `?linkError=spotify`. */
   readonly linkRefused: boolean;
   readonly redirect: string | undefined;
-  /** The browser came back from Spotify with `?linked=spotify`. */
   readonly returned: boolean;
   readonly statusFetching: boolean;
 }
 
-/**
- * Links Spotify: starts the OAuth round trip, verifies the account once the
- * browser is back, and reports why either step failed.
- */
 export const useSpotifyLink = ({
+  active,
   callbackError,
   linkRefused,
   linked,
@@ -61,7 +56,7 @@ export const useSpotifyLink = ({
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: orpc.providers.status.key() }),
   });
-  const { mutate } = verification;
+  const { mutate, reset: resetVerification } = verification;
   const verify = useCallback(() => mutate(), [mutate]);
 
   const shouldVerify = returned && linked === false;
@@ -109,14 +104,20 @@ export const useSpotifyLink = ({
     }
   }, [redirect]);
 
+  const reset = useCallback(() => {
+    setStartFailed(false);
+    resetVerification();
+  }, [resetVerification]);
+
   const verifying =
+    active &&
     shouldVerify &&
     (verification.isIdle ||
       verification.isPending ||
       (verification.isSuccess && statusFetching));
 
   let failure: ProviderFailure | null = null;
-  if (!(starting || verifying)) {
+  if (active && !(starting || verifying)) {
     if (startFailed) {
       failure = { message: START_FAILURE, retry: false };
     } else if (verification.isError) {
@@ -127,9 +128,10 @@ export const useSpotifyLink = ({
   }
 
   return {
-    busy: starting || verifying,
+    busy: active && (starting || verifying),
     connect,
     failure,
+    reset,
     retryVerification: verify,
     verifying,
   };
