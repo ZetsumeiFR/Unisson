@@ -12,6 +12,10 @@ export function createQueryClient() {
   return new QueryClient({
     queryCache: new QueryCache({
       onError: (error, query) => {
+        // A region that shows its own error and retry opts out.
+        if (query.meta?.inlineError) {
+          return;
+        }
         toast.error(`Error: ${error.message}`, {
           action: {
             label: "retry",

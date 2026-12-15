@@ -34,9 +34,13 @@ export default function UserMenu() {
 
   if (!session) {
     return (
-      <Link to="/login">
-        <Button variant="outline">Sign In</Button>
-      </Link>
+      <Button
+        nativeButton={false}
+        render={<Link to="/login" />}
+        variant="outline"
+      >
+        Se connecter
+      </Button>
     );
   }
 
@@ -49,11 +53,11 @@ export default function UserMenu() {
       </DropdownMenuTrigger>
       <DropdownMenuContent className="bg-card">
         <DropdownMenuGroup>
-          <DropdownMenuLabel>My Account</DropdownMenuLabel>
+          <DropdownMenuLabel>Mon compte</DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuItem>{session.user.email}</DropdownMenuItem>
           <DropdownMenuItem onClick={handleSignOut} variant="destructive">
-            Sign Out
+            Se déconnecter
           </DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>
