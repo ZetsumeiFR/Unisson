@@ -187,7 +187,7 @@ const MemberActions = ({
         <p className="text-muted-foreground text-sm text-pretty">
           {canLink
             ? `Lie ${SERVICE_NAMES.format(linkable.map((service) => service.name))} pour écouter, ou rejoins en spectateur : tu suis le jam sans l'entendre.`
-            : "Aucun service de musique n'est activé ici : tu rejoins en spectateur, sans entendre le jam."}
+            : "Aucun service musical n'est activé sur cette instance : tu peux rejoindre en spectateur, sans entendre le jam."}
         </p>
         {failure}
       </CardContent>
@@ -202,7 +202,11 @@ const MemberActions = ({
           >
             <span className="truncate">Lier un service</span>
           </Button>
-        ) : null}
+        ) : (
+          <Button className="w-full" disabled type="button" variant="outline">
+            <span className="truncate">Lier un service</span>
+          </Button>
+        )}
         <Button
           className="w-full"
           disabled={isJoining}

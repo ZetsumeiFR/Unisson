@@ -153,7 +153,10 @@ interface SpectatorNoticeProps {
 const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
   const queryClient = useQueryClient();
   const status = useQuery(
-    orpc.providers.status.queryOptions({ meta: INLINE_ERROR })
+    orpc.providers.status.queryOptions({
+      meta: INLINE_ERROR,
+      retry: retryUnlessRefused,
+    })
   );
   const listen = useMutation(
     orpc.jam.setProvider.mutationOptions({
@@ -172,6 +175,7 @@ const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
       )
     : undefined;
   const { mutate } = listen;
+  const { refetch: refetchStatus } = status;
   // `logo` is the service's name in the database, which the jam stores.
   const provider = linked?.logo;
   const handleListen = useCallback(() => {
@@ -179,10 +183,20 @@ const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
       mutate({ jamId, provider });
     }
   }, [jamId, mutate, provider]);
+  const handleRetryStatus = useCallback(() => {
+    refetchStatus();
+  }, [refetchStatus]);
 
+  if (status.isError) {
+    return (
+      <LoadFailure onRetry={handleRetryStatus} retrying={status.isFetching}>
+        Tes services n'ont pas pu être chargés.
+      </LoadFailure>
+    );
+  }
   // Until `providers.status` answers, whether a service is linked is not
   // known, so neither the title nor the action is.
-  if (!(status.isSuccess || status.isError)) {
+  if (!status.isSuccess) {
     return (
       <NoticeFrame
         action={<Skeleton className="h-6 w-28" />}
@@ -191,7 +205,6 @@ const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
       />
     );
   }
-  // Also when the read failed: the onboarding page reads it again.
   if (!linked) {
     return (
       <NoticeFrame
