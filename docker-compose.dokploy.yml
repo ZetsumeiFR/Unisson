@@ -1,0 +1,104 @@
+name: unisson
+
+# Dokploy deployment (Docker Compose, "Raw" provider or Git).
+# - Configure the domain in the Dokploy "Domains" tab: service `web`, port 80.
+# - Set PUBLIC_URL, BETTER_AUTH_SECRET, POSTGRES_PASSWORD and the provider
+#   variables in the Dokploy "Environment" tab.
+# - No build secrets: the web build only needs the public VITE_SERVER_URL.
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        VITE_SERVER_URL: ${PUBLIC_URL:?}
+    init: true
+    expose:
+      - "80"
+    networks:
+      - default
+      - dokploy-network
+    depends_on:
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    init: true
+    expose:
+      - "3000"
+    networks:
+      - default
+      - dokploy-network
+    command:
+      - sh
+      - -c
+      - cd /app/packages/db && bun run db:migrate:deploy && cd /app/apps/server && exec bun dist/index.mjs
+    environment:
+      NODE_ENV: production
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?}
+      BETTER_AUTH_URL: ${PUBLIC_URL:?}
+      CORS_ORIGIN: ${PUBLIC_URL:?}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?}@postgres:5432/unisson
+      SPOTIFY_ENABLED: ${SPOTIFY_ENABLED:-false}
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      SPOTIFY_API_BASE_URL: ${SPOTIFY_API_BASE_URL:-https://api.spotify.com}
+      SPOTIFY_ACCOUNTS_BASE_URL: ${SPOTIFY_ACCOUNTS_BASE_URL:-https://accounts.spotify.com}
+      SPOTIFY_MARKET: ${SPOTIFY_MARKET:-FR}
+      APPLE_MUSIC_ENABLED: ${APPLE_MUSIC_ENABLED:-false}
+      APPLE_TEAM_ID: ${APPLE_TEAM_ID:-}
+      APPLE_KEY_ID: ${APPLE_KEY_ID:-}
+      APPLE_PRIVATE_KEY_BASE64: ${APPLE_PRIVATE_KEY_BASE64:-}
+      YOUTUBE_MUSIC_ENABLED: ${YOUTUBE_MUSIC_ENABLED:-false}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://localhost:3000/').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: unisson
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    networks:
+      - default
+    volumes:
+      - unisson_postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+networks:
+  dokploy-network:
+    external: true
+
+volumes:
+  unisson_postgres_data:
