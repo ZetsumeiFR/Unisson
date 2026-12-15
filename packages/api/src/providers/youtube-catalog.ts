@@ -60,22 +60,26 @@ const denial = z.object({
   error: z.object({ errors: z.array(z.object({ reason: z.string() })) }),
 });
 
+type Endpoint = "search" | "videos";
+
 export class YouTubeForbidden extends Error {
+  readonly endpoint: Endpoint;
   readonly reasons: string[];
-  constructor(body: unknown) {
+  constructor(endpoint: Endpoint, body: unknown) {
     super("YouTube catalogue HTTP 403");
+    this.endpoint = endpoint;
     const parsed = denial.safeParse(body);
     this.reasons = parsed.data?.error.errors.map(({ reason }) => reason) ?? [];
   }
 }
 
 export const createYouTubeCatalog = (key: string) => {
-  const get = async (path: string, params: Record<string, string>) => {
+  const get = async (path: Endpoint, params: Record<string, string>) => {
     const url = new URL(`https://youtube.googleapis.com/youtube/v3/${path}`);
     url.search = new URLSearchParams({ ...params, key }).toString();
     const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
     if (response.status === 403) {
-      throw new YouTubeForbidden(await response.json().catch(() => null));
+      throw new YouTubeForbidden(path, await response.json().catch(() => null));
     }
     if (!response.ok) {
       throw new Error(`YouTube catalogue HTTP ${response.status}`);

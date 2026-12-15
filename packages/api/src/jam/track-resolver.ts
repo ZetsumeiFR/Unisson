@@ -6,9 +6,14 @@ import { ENV } from "../env";
 import { createAppleCatalog } from "../providers/apple-catalog";
 import { pickBest } from "../providers/matching";
 import { createSpotifyCatalog } from "../providers/spotify-catalog";
-import type { Need, Song, Track, Tx } from "./track-identity";
-import { bindSource, findSource, lockCatalog } from "./track-identity";
-import { createBudgetedYouTube } from "./youtube-quota";
+import type { MatchChange, Need, Song, Track, Tx } from "./track-identity";
+import {
+  affectedRooms,
+  bindSource,
+  findSource,
+  lockCatalog,
+} from "./track-identity";
+import { createBudgetedYouTube, ObsoleteMatch } from "./youtube-quota";
 
 interface Catalogs {
   apple?: ReturnType<typeof createAppleCatalog>;
@@ -102,12 +107,18 @@ const sourceSong = async (
 const lookup = async (
   clients: Catalogs,
   db: Database,
+  jamId: string,
   recording: Track,
   need: Need
 ) => {
   const { isrc } = recording;
   if (need.provider === "youtube_music") {
-    const items = await enabled(clients.youtube).match(db, query(recording));
+    const items = await enabled(clients.youtube).match(
+      db,
+      query(recording),
+      jamId,
+      recording.id
+    );
     return { song: pickBest(recording, items), method: "search" } as const;
   }
   const spotify = need.provider === "spotify";
@@ -203,10 +214,12 @@ const persistLookup = async (
   if (result.method === "isrc") {
     const target = await bindSource(tx, need, result.song, "exact", checkedAt);
     if (target) {
-      return { id: target.id, refreshJamIds: target.refreshJamIds };
+      return { id: target.id, changes: target.changes };
     }
     const saved = await cacheFallback(tx, current.id, need, null, checkedAt);
-    return saved && !hadMatch ? { id: current.id, refreshJamIds: [] } : null;
+    return saved && !hadMatch
+      ? { id: current.id, changes: await affectedRooms(tx, [current.id]) }
+      : null;
   }
   const { song } = result;
   const binding = song && (await findSource(tx, need.provider, song.id));
@@ -219,8 +232,11 @@ const persistLookup = async (
   const target = recovery ?? current;
   const candidate = boundIsrc && boundIsrc !== target.isrc ? null : song;
   const saved = await cacheFallback(tx, target.id, need, candidate, checkedAt);
-  if (target.isrc !== current.isrc || (saved && (!hadMatch || candidate))) {
-    return { id: target.id, refreshJamIds: recovery?.refreshJamIds ?? [] };
+  if (recovery) {
+    return { id: recovery.id, changes: recovery.changes };
+  }
+  if (saved && (!hadMatch || candidate)) {
+    return { id: target.id, changes: await affectedRooms(tx, [target.id]) };
   }
   return null;
 };
@@ -236,6 +252,17 @@ export const createResolver = ({
   catalogs?: Catalogs;
   onMatchesResolved?: (jamId: string, trackId: string) => void | Promise<void>;
 } = {}) => {
+  const publish = async (changes: MatchChange[]) => {
+    await Promise.all(
+      changes.map(async ({ jamId, trackId }) => {
+        try {
+          await onMatchesResolved(jamId, trackId);
+        } catch {
+          console.error("Match notification failed", jamId, trackId);
+        }
+      })
+    );
+  };
   const clients = () => {
     catalogs ??= configuredCatalogs(now);
     return catalogs;
@@ -267,7 +294,12 @@ export const createResolver = ({
       return { ...recording, durationMs: song.durationMs };
     };
   };
-  const resolveNeed = async (db: Database, trackId: string, need: Need) => {
+  const resolveNeed = async (
+    db: Database,
+    jamId: string,
+    trackId: string,
+    need: Need
+  ) => {
     const [row] = await db
       .select({ recording: track, cached: match })
       .from(track)
@@ -294,7 +326,7 @@ export const createResolver = ({
     let result: Awaited<ReturnType<typeof lookup>>;
     let checkedAt = new Date(now());
     try {
-      result = await lookup(clients(), db, recording, need);
+      result = await lookup(clients(), db, jamId, recording, need);
     } catch (error) {
       if (
         !(
@@ -308,56 +340,77 @@ export const createResolver = ({
       result = { song: null, method: "search" };
       checkedAt = new Date(0);
     }
-    return db.transaction((tx) =>
+    const written = await db.transaction((tx) =>
       persistLookup(tx, recording, need, result, checkedAt, !!cached)
     );
+    if (written) {
+      // This work is shared: fan out once after commit, not once per waiter.
+      await publish(written.changes);
+    }
+    return written;
   };
   const pending = new Map<string, ReturnType<typeof resolveNeed>>();
+  const sharedNeed = async (
+    db: Database,
+    jamId: string,
+    trackId: string,
+    need: Need
+  ): Promise<{ id: string; changes: MatchChange[] }> => {
+    const key = `${trackId}:${need.provider}:${need.storefront}`;
+    const shared = pending.get(key);
+    if (shared) {
+      try {
+        const result = await shared;
+        // Only the owner schedules the invalidated rooms.
+        return { id: result?.id ?? trackId, changes: [] };
+      } catch (error) {
+        if (error instanceof ObsoleteMatch) {
+          // The originating room lost its listener or occurrence. This
+          // room may still be eligible in its own right.
+          return sharedNeed(db, jamId, trackId, need);
+        }
+        throw error;
+      }
+    }
+    const work = resolveNeed(db, jamId, trackId, need).finally(() => {
+      pending.delete(key);
+    });
+    pending.set(key, work);
+    return (await work) ?? { id: trackId, changes: [] };
+  };
   const ensureMatches = async (
     db: Database,
     jamId: string,
     trackId: string,
     needs: Need[]
   ) => {
-    let changed: string | null = null;
+    let targetId = trackId;
     const refreshJamIds = new Set<string>();
-    const failures: unknown[] = [];
     // A previous need may have recovered an ISRC or merged this recording.
-    // Concurrent jams share the same in-flight lookup and quota reservation.
     const resolveNext = async (index: number): Promise<void> => {
       const need = needs[index];
       if (!need) {
         return;
       }
-      const id: string = changed ?? trackId;
-      const key = `${id}:${need.provider}:${need.storefront}`;
-      const work = pending.get(key) ?? resolveNeed(db, id, need);
-      pending.set(key, work);
       try {
-        const result = await work;
-        if (result) {
-          changed = result.id;
-          for (const room of result.refreshJamIds) {
-            refreshJamIds.add(room);
+        const result = await sharedNeed(db, jamId, targetId, need);
+        targetId = result.id;
+        for (const change of result.changes) {
+          if (change.refresh) {
+            refreshJamIds.add(change.jamId);
           }
         }
       } catch (error) {
-        failures.push(error);
-      } finally {
-        pending.delete(key);
+        if (!(error instanceof ObsoleteMatch)) {
+          console.error("Track matching failed", jamId, targetId);
+        }
       }
       return resolveNext(index + 1);
     };
     await resolveNext(0);
-    if (changed) {
-      await onMatchesResolved(jamId, changed);
-    }
-    if (failures.length) {
-      throw failures[0];
-    }
     return refreshJamIds;
   };
-  return { search, resolveTrack, ensureMatches };
+  return { search, resolveTrack, ensureMatches, publish };
 };
 
 export type Resolver = ReturnType<typeof createResolver>;

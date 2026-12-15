@@ -6,6 +6,10 @@ import {
   createYouTubeCatalog,
   YouTubeForbidden,
 } from "../providers/youtube-catalog";
+import { needsYouTube } from "./match-needs";
+
+type Spend = { userId: string } | { jamId: string; trackId: string };
+export class ObsoleteMatch extends Error {}
 
 const pacific = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "America/Los_Angeles",
@@ -18,7 +22,7 @@ const exhausted = () =>
 
 // Increment under the unique-key lock. A rejected user debit also rolls
 // back the global debit, including when two requests race for the last slot.
-const reserve = (db: Database, day: string, userId?: string) =>
+const reserve = (db: Database, day: string, spend: Spend) =>
   db.transaction(async (tx) => {
     const debit = async (key: string, limit: number) => {
       const [usage] = await tx
@@ -33,11 +37,14 @@ const reserve = (db: Database, day: string, userId?: string) =>
         throw exhausted();
       }
     };
-    if (userId === undefined) {
+    if ("jamId" in spend) {
+      if (!(await needsYouTube(tx, spend.jamId, spend.trackId))) {
+        throw new ObsoleteMatch("YouTube match no longer needed");
+      }
       return debit("youtube:match", 60);
     }
     await debit("youtube:search", 40);
-    await debit(`youtube:search:${userId}`, 15);
+    await debit(`youtube:search:${spend.userId}`, 15);
   });
 
 // Refund the original Pacific day, in the same lock order as reserve, without
@@ -74,12 +81,12 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
   const pending = new Map<string, Promise<Results>>();
   let blockedDay: string | undefined;
 
-  const request = async (db: Database, query: string, userId?: string) => {
+  const request = async (db: Database, query: string, spend: Spend) => {
     const day = pacific.format(now());
     if (day === blockedDay) {
       throw exhausted();
     }
-    await reserve(db, day, userId);
+    await reserve(db, day, spend);
     try {
       return await youtube.search(query);
     } catch (error) {
@@ -90,7 +97,10 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
         blockedDay = day;
         throw exhausted();
       }
-      await refund(db, day, userId);
+      // videos.list is only reached after search.list consumed its debit.
+      if (error.endpoint === "search") {
+        await refund(db, day, "userId" in spend ? spend.userId : undefined);
+      }
       throw new ORPCError("YOUTUBE_UNAVAILABLE", {
         cause: error,
         status: 503,
@@ -115,7 +125,7 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
     if (active) {
       return active;
     }
-    const work = request(db, query, userId);
+    const work = request(db, query, { userId });
     pending.set(query, work);
     try {
       const items = await work;
@@ -138,6 +148,7 @@ export const createBudgetedYouTube = (key: string, now: () => number) => {
   return {
     search,
     getVideo,
-    match: (db: Database, query: string) => request(db, query),
+    match: (db: Database, query: string, jamId: string, trackId: string) =>
+      request(db, query, { jamId, trackId }),
   };
 };

@@ -11,24 +11,17 @@ import {
 } from "@unisson/db/schema/unisson";
 import type { Item, QueueState } from "@unisson/sync/queue";
 import { add, move, remove } from "@unisson/sync/queue";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import type { Need, Tx } from "./track-identity";
+import { and, eq, sql } from "drizzle-orm";
+import {
+  active,
+  linked,
+  orderedTracks,
+  present,
+  queued,
+  youtubeWindow,
+} from "./match-needs";
+import type { MatchChange, Need, Tx } from "./track-identity";
 import type { Resolver } from "./track-resolver";
-
-const active = (jamId: string) =>
-  and(eq(jam.id, jamId), eq(jam.status, "active"));
-const present = (jamId: string) =>
-  and(eq(jamMember.jamId, jamId), isNull(jamMember.leftAt));
-const linked = and(
-  eq(providerLink.userId, jamMember.userId),
-  eq(providerLink.provider, jamMember.provider),
-  eq(providerLink.status, "linked")
-);
-const queued = (jamId: string) =>
-  and(
-    eq(queueItem.jamId, jamId),
-    inArray(queueItem.state, ["current", "upcoming"])
-  );
 
 const catalog = (
   provider: Need["provider"] | null,
@@ -174,7 +167,7 @@ const applyChange = async (
       const recording = await change.saveRecording(tx);
       return {
         trackSourceId: recording.trackSourceId,
-        refreshJamIds: recording.refreshJamIds,
+        changes: recording.changes,
         result: add(state, change.qv ?? state.version, {
           id: crypto.randomUUID(),
           addedByMemberId: memberId,
@@ -261,7 +254,7 @@ export const changeQueue = (
       current: current ? occurrence(current) : null,
       upcoming: rows.filter((row) => row.state === "upcoming").map(occurrence),
     };
-    const { result, trackSourceId, refreshJamIds } = await applyChange(
+    const { result, trackSourceId, changes } = await applyChange(
       tx,
       previous,
       change,
@@ -281,7 +274,7 @@ export const changeQueue = (
       trackSourceId
     );
     return {
-      refreshJamIds,
+      changes,
       version: result.state.version,
       itemId:
         change.kind === "add"
@@ -307,18 +300,15 @@ const refresh = async (resolver: Resolver, db: Database, jamId: string) => {
       needs.set(`${need.provider}:${need.storefront}`, need);
     }
   }
-  const items = await db
-    .select({ id: queueItem.trackId, state: queueItem.state })
-    .from(queueItem)
-    .where(queued(jamId))
-    .orderBy(queueItem.position);
-  const ordered = [
-    ...items.filter((item) => item.state === "current"),
-    ...items.filter((item) => item.state === "upcoming"),
-  ];
-  const window = new Set(ordered.slice(0, 3).map((item) => item.id));
-  const all = [...needs.values()];
-  const other = all.filter((need) => need.provider !== "youtube_music");
+  const ordered = await orderedTracks(db, jamId);
+  const window = new Set(
+    ordered.slice(0, youtubeWindow).map((item) => item.id)
+  );
+  const other = [...needs.values()].filter(
+    (need) => need.provider !== "youtube_music"
+  );
+  const youtube = needs.get("youtube_music:");
+  const all = youtube ? [...other, youtube] : other;
   const invalidated = new Set<string>();
   const ids = other.length
     ? new Set(ordered.map((item) => item.id)).values()
@@ -348,9 +338,15 @@ const refresh = async (resolver: Resolver, db: Database, jamId: string) => {
 // Serialize refreshes per jam, never holding a queue transaction across HTTP.
 export const createMatching = (resolver: Resolver) => {
   const jobs = new Map<string, Promise<void>>();
-  const schedule = (db: Database, jamId: string) => {
+  const schedule = (
+    db: Database,
+    jamId: string,
+    changes: MatchChange[] = []
+  ) => {
     const previous = jobs.get(jamId) ?? Promise.resolve();
-    const job = previous
+    // Admission may already have changed another room's playback slot.
+    // Publish after commit even if a refresh will only see cache hits.
+    const job = Promise.all([previous, resolver.publish(changes)])
       .then(async () => {
         const rooms = await refresh(resolver, db, jamId);
         for (const room of rooms) {
@@ -366,6 +362,13 @@ export const createMatching = (resolver: Resolver) => {
         }
       });
     jobs.set(jamId, job);
+    const affected = new Set(
+      changes.filter((change) => change.refresh).map((change) => change.jamId)
+    );
+    affected.delete(jamId);
+    for (const room of affected) {
+      schedule(db, room);
+    }
   };
   const drain = async (): Promise<void> => {
     if (jobs.size) {

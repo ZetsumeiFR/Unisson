@@ -85,18 +85,20 @@ const projectSources = async (
       source.id
     );
   const updates: (typeof match.$inferInsert)[] = [];
+  let visibleChange = false;
   for (const { entry, incumbent } of rows) {
     const method = entry.evidence === "exact" ? "isrc" : "source";
-    if (
-      incumbent?.providerTrackId === entry.providerTrackId &&
-      incumbent.method === method &&
+    const samePlayback =
+      incumbent?.status === "matched" &&
+      incumbent.providerTrackId === entry.providerTrackId &&
       incumbent.title === entry.title &&
       incumbent.artist === entry.artist &&
       incumbent.artworkUrl === entry.artworkUrl &&
-      incumbent.providerDurationMs === entry.durationMs
-    ) {
+      incumbent.providerDurationMs === entry.durationMs;
+    if (samePlayback && incumbent.method === method) {
       continue;
     }
+    visibleChange ||= !samePlayback;
     updates.push({
       id: crypto.randomUUID(),
       trackId,
@@ -130,6 +132,7 @@ const projectSources = async (
         },
       });
   }
+  return visibleChange;
 };
 
 const byIsrc = async (tx: Tx, isrc: string) => {
@@ -220,12 +223,24 @@ const moveSource = async (
 
 const strength = { inferred: 1, exact: 2, declared: 3 };
 
-const affectedRooms = async (tx: Tx, trackIds: string[]) => {
+export interface MatchChange {
+  jamId: string;
+  refresh: boolean;
+  trackId: string;
+}
+
+// Collect the audience in the writing transaction, before a new add inserts
+// its own occurrence. Only queues that already show the track need a signal.
+export const affectedRooms = async (
+  tx: Tx,
+  trackIds: string[],
+  invalidated: string[] = []
+): Promise<MatchChange[]> => {
   if (!trackIds.length) {
     return [];
   }
   const rooms = await tx
-    .selectDistinct({ id: jam.id })
+    .selectDistinct({ jamId: jam.id, trackId: queueItem.trackId })
     .from(queueItem)
     .innerJoin(jam, eq(jam.id, queueItem.jamId))
     .where(
@@ -235,7 +250,10 @@ const affectedRooms = async (tx: Tx, trackIds: string[]) => {
         inArray(queueItem.trackId, trackIds)
       )
     );
-  return rooms.map(({ id }) => id);
+  return rooms.map((room) => ({
+    ...room,
+    refresh: invalidated.includes(room.trackId),
+  }));
 };
 
 // A prior text hit/miss doesn't answer a newly possible exact lookup.
@@ -277,7 +295,7 @@ const invalidate = async (
   if (changedCode) {
     affected.push(previous.id, recording.id);
   }
-  return affectedRooms(tx, affected);
+  return affected;
 };
 
 // Called only under lockCatalog. A missing code is not contrary evidence.
@@ -327,7 +345,7 @@ export const bindSource = async (
   if (previous && previous.id !== recording.id) {
     await moveSource(tx, previous.id, entry, checkedAt);
   }
-  const refreshJamIds = await invalidate(
+  const invalidated = await invalidate(
     tx,
     previous,
     recording,
@@ -345,6 +363,16 @@ export const bindSource = async (
   if (!stored) {
     throw new Error("Missing catalogue source after upsert");
   }
-  await projectSources(tx, recording.id, need.provider, checkedAt);
-  return { ...recording, trackSourceId: stored.id, refreshJamIds };
+  const projected = await projectSources(
+    tx,
+    recording.id,
+    need.provider,
+    checkedAt
+  );
+  const changes = await affectedRooms(
+    tx,
+    projected ? [...invalidated, recording.id] : invalidated,
+    invalidated
+  );
+  return { ...recording, trackSourceId: stored.id, changes };
 };

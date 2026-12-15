@@ -1,8 +1,8 @@
 import { ORPCError } from "@orpc/server";
-import type { Database } from "@unisson/db";
 import { provider } from "@unisson/db/schema/unisson";
 import { z } from "zod";
 import { protectedProcedure } from "../index";
+import type { createMatching } from "../jam/queue-store";
 import { changeQueue, listQueue, memberCatalog } from "../jam/queue-store";
 import type { Resolver } from "../jam/track-resolver";
 
@@ -17,13 +17,11 @@ const source = z.object({
 
 export const createQueueRouter = (
   resolver: Resolver,
-  schedule: (db: Database, jamId: string) => void
+  schedule: ReturnType<typeof createMatching>["schedule"]
 ) => {
   const mutate = async (...args: Parameters<typeof changeQueue>) => {
-    const { refreshJamIds, ...result } = await changeQueue(...args);
-    for (const jamId of new Set([args[1], ...(refreshJamIds ?? [])])) {
-      schedule(args[0], jamId);
-    }
+    const { changes, ...result } = await changeQueue(...args);
+    schedule(args[0], args[1], changes);
     return result;
   };
   return {
