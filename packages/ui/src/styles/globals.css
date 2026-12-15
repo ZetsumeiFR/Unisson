@@ -160,3 +160,17 @@
     @apply font-sans;
   }
 }
+
+/* Unlayered on purpose, so these win over the kit's utilities. The kit swaps
+   the focus ring of an invalid control for a faint red one, and halves the
+   red edge in dark: both fall under 3:1 (WCAG 1.4.11). The edge stays red and
+   focus keeps the ring every other control shows. */
+:where(input, textarea)[aria-invalid="true"] {
+  border-color: var(--destructive);
+}
+[aria-invalid="true"]:focus-visible,
+[data-slot="input-group"]:has(
+  [data-slot="input-group-control"][aria-invalid="true"]:focus-visible
+) {
+  --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+}
