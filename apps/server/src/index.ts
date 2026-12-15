@@ -4,6 +4,8 @@ import { onError } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
 import { appRouter } from "@unisson/api/routers/index";
+import { withPeerAddress } from "@unisson/auth";
+import type { Server } from "bun";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
@@ -12,7 +14,8 @@ import { createContext } from "./context";
 import { desktopOrigins, ENV } from "./env.server";
 import { auth } from "./services";
 
-const app = new Hono();
+// Bun passes its server as the fetch env, which exposes the socket peer.
+const app = new Hono<{ Bindings: Server<undefined> }>();
 
 app.use(logger());
 app.use(
@@ -25,7 +28,9 @@ app.use(
   })
 );
 
-app.on(["POST", "GET"], "/api/auth/*", async (c) => auth.handler(c.req.raw));
+app.on(["POST", "GET"], "/api/auth/*", async (c) =>
+  auth.handler(withPeerAddress(c.req.raw, c.env.requestIP(c.req.raw)?.address))
+);
 
 export const apiHandler = new OpenAPIHandler(appRouter, {
   plugins: [

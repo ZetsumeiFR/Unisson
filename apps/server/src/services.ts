@@ -17,6 +17,7 @@ export const auth = createAuth(
     SPOTIFY_CLIENT_ID: ENV.SPOTIFY_CLIENT_ID,
     SPOTIFY_CLIENT_SECRET: ENV.SPOTIFY_CLIENT_SECRET,
     SPOTIFY_ENABLED: ENV.SPOTIFY_ENABLED,
+    TRUSTED_PROXIES: ENV.TRUSTED_PROXIES,
   },
   db,
   desktopOrigins
@@ -38,7 +39,7 @@ export const services: Services = {
           keyId: ENV.APPLE_KEY_ID,
           teamId: ENV.APPLE_TEAM_ID,
           privateKeyBase64: ENV.APPLE_PRIVATE_KEY_BASE64,
-          origin: new URL(ENV.BETTER_AUTH_URL).origin,
+          origin: new URL(ENV.CORS_ORIGIN).origin,
         }
       : undefined,
   env: {
