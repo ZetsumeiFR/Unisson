@@ -40,6 +40,7 @@ beforeAll(async () => {
       SPOTIFY_ENABLED: true,
       SPOTIFY_CLIENT_ID: "test-client",
       SPOTIFY_CLIENT_SECRET: "test-secret",
+      TRUSTED_PROXIES: "127.0.0.0/8",
     },
     db
   );

@@ -1,12 +1,9 @@
 import { spawn } from "bun";
+import { ENV } from "../src/env";
 import { buildTauriConfigOverride } from "../src/tauri-config";
 
-const serverUrl = process.env.UNISSON_SERVER_URL;
-if (!serverUrl) {
-  throw new Error(
-    "UNISSON_SERVER_URL is required (see apps/bridge/.env.schema)"
-  );
-}
+// Validated by Varlock: the package scripts run this under `varlock run`.
+const serverUrl = ENV.UNISSON_SERVER_URL;
 
 const [command, ...rest] = process.argv.slice(2);
 if (!command) {

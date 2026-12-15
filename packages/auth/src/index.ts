@@ -10,7 +10,38 @@ export interface AuthConfig {
   SPOTIFY_CLIENT_ID?: string;
   SPOTIFY_CLIENT_SECRET?: string;
   SPOTIFY_ENABLED: boolean;
+  /** Comma-separated IPs or CIDR ranges of the reverse proxies in front of the server. */
+  TRUSTED_PROXIES: string;
 }
+
+const FORWARDED_FOR = "x-forwarded-for";
+
+/**
+ * Appends the socket peer to X-Forwarded-For, the way a reverse proxy does, so
+ * the chain always ends with an address no client can forge. Better Auth then
+ * walks it right to left past the trusted proxies to the real client.
+ */
+export const withPeerAddress = (
+  request: Request,
+  peerAddress: string | undefined
+): Request => {
+  if (!peerAddress) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  const forwarded = headers.get(FORWARDED_FOR);
+  headers.set(
+    FORWARDED_FOR,
+    forwarded ? `${forwarded}, ${peerAddress}` : peerAddress
+  );
+  return new Request(request, { headers });
+};
+
+const parseTrustedProxies = (value: string) =>
+  value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 
 export function createAuth(
   env: AuthConfig,
@@ -62,6 +93,7 @@ export function createAuth(
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
     advanced: {
+      ipAddress: { trustedProxies: parseTrustedProxies(env.TRUSTED_PROXIES) },
       defaultCookieAttributes: {
         sameSite: "lax",
         secure: env.BETTER_AUTH_URL.startsWith("https"),
