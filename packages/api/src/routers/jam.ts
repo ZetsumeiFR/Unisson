@@ -1,14 +1,19 @@
-import { ORPCError } from "@orpc/server";
+import { eventIterator, ORPCError } from "@orpc/server";
 import { provider } from "@unisson/db/schema/unisson";
+import {
+  ClockPong,
+  ServerEvent,
+  SyncReport,
+  TransportCommand,
+} from "@unisson/sync/protocol";
 import { z } from "zod";
 
 import { protectedProcedure, publicProcedure } from "../index";
 import {
   createJam,
-  endJam,
   getJam,
+  inviteJamId,
   joinJam,
-  leaveJam,
   listMine,
   previewInvite,
   regenerateInvite,
@@ -27,7 +32,47 @@ const inviteCode = (code: string) => {
   return code;
 };
 
+export const clockRouter = {
+  ping: publicProcedure
+    .input(z.object({ t0: z.number() }))
+    .output(ClockPong.unwrap().safeExtend({ t0: z.number() }))
+    .handler(({ context, input }) => {
+      const t1 = context.runtime.now();
+      return { t0: input.t0, t1, t2: context.runtime.now() };
+    }),
+};
+
 export const jamRouter = {
+  subscribe: protectedProcedure
+    .input(byId)
+    .output(eventIterator(ServerEvent))
+    .handler(({ context, input, signal }) =>
+      context.runtime.subscribe(
+        input.jamId,
+        context.session.user.id,
+        context.session.session.id,
+        signal
+      )
+    ),
+  command: protectedProcedure
+    .input(TransportCommand)
+    .handler(({ context, input }) =>
+      context.runtime.command(context.session.user.id, input)
+    ),
+  report: protectedProcedure
+    .input(SyncReport)
+    .handler(({ context, input }) =>
+      context.runtime.report(
+        context.session.user.id,
+        context.session.session.id,
+        input
+      )
+    ),
+  rejoin: protectedProcedure
+    .input(byId)
+    .handler(({ context, input }) =>
+      context.runtime.rejoin(context.session.user.id, input.jamId)
+    ),
   create: protectedProcedure
     .input(z.object({ name: z.string().trim().min(1).max(60) }))
     .handler(({ context, input }) =>
@@ -52,36 +97,36 @@ export const jamRouter = {
 
   join: protectedProcedure
     .input(byCode.extend({ provider: providerName.optional() }))
-    .handler(({ context, input }) =>
-      joinJam(
-        context.db,
-        context.session.user.id,
-        inviteCode(input.code),
-        input.provider
-      )
-    ),
+    .handler(async ({ context, input }) => {
+      const id = await inviteJamId(context.db, inviteCode(input.code));
+      return context.runtime.mutate(id, () =>
+        joinJam(context.db, context.session.user.id, input.code, input.provider)
+      );
+    }),
 
   setProvider: protectedProcedure
     .input(byId.extend({ provider: providerName.nullable() }))
     .handler(({ context, input }) =>
-      setProvider(
-        context.db,
-        context.session.user.id,
-        input.jamId,
-        input.provider
+      context.runtime.mutate(input.jamId, () =>
+        setProvider(
+          context.db,
+          context.session.user.id,
+          input.jamId,
+          input.provider
+        )
       )
     ),
 
   leave: protectedProcedure
     .input(byId)
     .handler(({ context, input }) =>
-      leaveJam(context.db, context.session.user.id, input.jamId)
+      context.runtime.leave(input.jamId, context.session.user.id)
     ),
 
   end: protectedProcedure
     .input(byId)
     .handler(({ context, input }) =>
-      endJam(context.db, context.session.user.id, input.jamId)
+      context.runtime.end(input.jamId, context.session.user.id)
     ),
 
   regenerateInvite: protectedProcedure

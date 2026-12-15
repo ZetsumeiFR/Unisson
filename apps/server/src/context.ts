@@ -1,6 +1,6 @@
 import type { Context as ApiContext } from "@unisson/api/context";
 import type { Context as HonoContext } from "hono";
-import { auth, db, services } from "./services";
+import { auth, db, runtime, services } from "./services";
 
 export interface CreateContextOptions {
   context: HonoContext;
@@ -14,6 +14,7 @@ export async function createContext({
   });
   return {
     db,
+    runtime,
     services,
     session,
   };

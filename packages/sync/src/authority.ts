@@ -223,7 +223,7 @@ const schedule = (room: RoomState): Effect => {
 };
 
 // Queue matches and bindings are recipient-specific and added by the publisher.
-const commit = (
+export const commit = (
   before: RoomState,
   after: RoomState,
   serverNowMs: number

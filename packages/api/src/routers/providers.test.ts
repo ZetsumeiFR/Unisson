@@ -138,7 +138,7 @@ const post = async (headers: Headers, action: "verifySpotify" | "unlink") => {
   request.headers.set("Content-Type", "application/json");
   const result = await handler.handle(request, {
     prefix: "/rpc",
-    context: { db, session, services: services(true) },
+    context: { ...testContext({ db }), session, services: services(true) },
   });
   if (!result.matched) {
     throw new Error(`Missing RPC route: ${action}`);

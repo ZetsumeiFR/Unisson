@@ -211,6 +211,17 @@ export const previewInvite = async (db: Database, code: string) => {
   };
 };
 
+export const inviteJamId = async (db: Database, code: string) => {
+  const [room] = await db
+    .select({ id: jam.id })
+    .from(jam)
+    .where(and(eq(jam.inviteCode, code), eq(jam.status, "active")));
+  if (!room) {
+    throw new ORPCError("NOT_FOUND");
+  }
+  return room.id;
+};
+
 export const joinJam = (
   db: Database,
   userId: string,

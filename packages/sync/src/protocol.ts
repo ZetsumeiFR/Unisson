@@ -152,6 +152,7 @@ export const ServerEvent = z
         "CONFLICT",
         "EMPTY",
         "INVALID_STATE",
+        "LEASE_LOST",
         "FORBIDDEN",
         "NEEDS_DEVICE",
         "NEEDS_GESTURE",

@@ -1,0 +1,384 @@
+import { ORPCError } from "@orpc/server";
+import type { Database } from "@unisson/db";
+import type { RoomState } from "@unisson/sync/authority";
+import { commit, fastForward, reduce } from "@unisson/sync/authority";
+import type {
+  Member,
+  SyncReport,
+  TransportCommand,
+} from "@unisson/sync/protocol";
+import { endJam, getJam, leaveJam } from "./jam-store";
+import { loadRoom, persistRoom, playingRooms } from "./room-store";
+import { createStreams } from "./room-streams";
+
+type Turn = ReturnType<typeof reduce>;
+interface Options<Handle> {
+  clock: { now: () => number };
+  db: Database;
+  onAdvance?: (jamId: string) => void;
+  onPlayback?: (state: RoomState) => void;
+  scheduler: {
+    setTimeout: (run: () => void, delay: number) => Handle;
+    clearTimeout: (handle: Handle) => void;
+  };
+}
+
+const createExecutor = () => {
+  const tails = new Map<string, Promise<void>>();
+  return async <T>(id: string, work: () => Promise<T>) => {
+    const previous = tails.get(id);
+    const next = Promise.withResolvers<void>();
+    tails.set(id, next.promise);
+    try {
+      await previous;
+      return await work();
+    } finally {
+      next.resolve();
+      if (tails.get(id) === next.promise) {
+        tails.delete(id);
+      }
+    }
+  };
+};
+
+interface Room {
+  cancel?: () => void;
+  state: RoomState;
+  streams: ReturnType<typeof createStreams>;
+}
+
+export const createJamRuntime = <Handle>({
+  db,
+  clock,
+  scheduler,
+  onPlayback = () => undefined,
+  onAdvance = () => undefined,
+}: Options<Handle>) => {
+  const rooms = new Map<string, Room>();
+  const run = createExecutor();
+  // Session deletion must also close streams still awaiting their first DB read.
+  const sessionTurn = createExecutor();
+  const now = () => Math.floor(clock.now());
+
+  const apply = async (
+    room: Room,
+    turn: Turn,
+    mode: "normal" | "boot" | "stored" = "normal",
+    opening?: string
+  ) => {
+    const before = room.state;
+    const { state, effects, events } = turn;
+    const { jamId } = state;
+    if (
+      mode === "boot" ||
+      (mode !== "stored" && effects.some((effect) => effect.type === "persist"))
+    ) {
+      await persistRoom(db, before, state);
+    }
+    room.state = state;
+    for (const effect of effects) {
+      if (effect.type === "persist") {
+        continue;
+      }
+      room.cancel?.();
+      room.cancel = undefined;
+      if (effect.type === "armTimer") {
+        const { fence, deadlineMs } = effect;
+        const timer = scheduler.setTimeout(
+          () => {
+            run(jamId, async () => {
+              if (rooms.get(jamId) === room && room.state.seq === state.seq) {
+                await apply(
+                  room,
+                  reduce(room.state, { op: "timer", fence }, now())
+                );
+              }
+            }).catch((error) =>
+              console.error("Jam timer failed", jamId, error)
+            );
+          },
+          Math.max(0, deadlineMs - now())
+        );
+        room.cancel = () => scheduler.clearTimeout(timer);
+      }
+    }
+    if (mode !== "stored" && before.queue.version !== state.queue.version) {
+      onAdvance(jamId);
+    }
+    if (state.seq !== before.seq || mode === "boot") {
+      onPlayback(state);
+    }
+    // Replayed receipts are replies, never new broadcasts. A due deadline
+    // followed by a command must still reach each stream in sequence.
+    await events.reduce(async (previous, event) => {
+      await previous;
+      if (event.type === "commit" && event.seq > before.seq) {
+        await room.streams.publish(event, opening);
+      }
+    }, Promise.resolve());
+  };
+
+  const ready = async (jamId: string) => {
+    const existing = rooms.get(jamId);
+    if (existing) {
+      await apply(existing, fastForward(existing.state, now()));
+      return existing;
+    }
+    const state = await loadRoom(db, jamId, now());
+    const room: Room = { state, streams: createStreams(db, jamId) };
+    await apply(room, fastForward(state, now()), "boot");
+    rooms.set(jamId, room);
+    return room;
+  };
+
+  const rehydrate = async () => {
+    const active = await playingRooms(db);
+    await Promise.all(active.map(({ id }) => run(id, () => ready(id))));
+  };
+
+  // HTTP catalogue work stays outside the executor. Only admission and
+  // publication share the critical section with natural playback boundaries.
+  const mutate = <T>(jamId: string, write: () => Promise<T>) =>
+    run(jamId, async () => {
+      const room = rooms.get(jamId);
+      if (room) {
+        await apply(room, fastForward(room.state, now()));
+      }
+      const result = await write();
+      if (room) {
+        const fresh = await loadRoom(db, jamId, now(), room.state);
+        await apply(room, commit(room.state, fresh, now()), "stored");
+      }
+      return result;
+    });
+
+  const onMatchesResolved = (jamId: string, trackId: string) =>
+    run(jamId, async () => {
+      const room = rooms.get(jamId);
+      if (!room) {
+        return;
+      }
+      await apply(room, fastForward(room.state, now()));
+      const fresh = await loadRoom(db, jamId, now(), room.state);
+      if (
+        [fresh.queue.current, ...fresh.queue.upcoming].some(
+          (item) => item?.trackId === trackId
+        )
+      ) {
+        await apply(room, commit(room.state, fresh, now()), "stored");
+      }
+    });
+
+  const memberRoom = async (jamId: string, userId: string) => {
+    const { member, status } = await getJam(db, userId, jamId);
+    if (status !== "active") {
+      throw new ORPCError("FORBIDDEN");
+    }
+    const room = await ready(jamId);
+    const current = room.state.members.find((m) => m.id === member.id);
+    if (!current) {
+      throw new ORPCError("FORBIDDEN");
+    }
+    return { room, member: current };
+  };
+
+  const command = (userId: string, input: TransportCommand) =>
+    run(input.jamId, async () => {
+      const { room, member } = await memberRoom(input.jamId, userId);
+      const request =
+        input.op === "seek"
+          ? { ...input, positionMs: Math.floor(input.positionMs) }
+          : input;
+      const turn = reduce(
+        room.state,
+        { ...request, memberId: member.id },
+        now()
+      );
+      await apply(room, turn);
+      const reply = turn.events.at(-1);
+      if (!reply) {
+        throw new Error("Missing command receipt");
+      }
+      if (reply.type === "error") {
+        throw new ORPCError(reply.code, {
+          status: reply.code === "FORBIDDEN" ? 403 : 409,
+        });
+      }
+      return reply;
+    });
+
+  const leave = (jamId: string, userId: string) =>
+    run(jamId, async () => {
+      if (!rooms.has(jamId)) {
+        return leaveJam(db, userId, jamId);
+      }
+      const { room, member } = await memberRoom(jamId, userId);
+      await apply(
+        room,
+        reduce(
+          room.state,
+          {
+            op: "leave",
+            jamId,
+            memberId: member.id,
+            commandId: crypto.randomUUID(),
+          },
+          now()
+        )
+      );
+      return { hostMemberId: room.state.hostMemberId };
+    });
+
+  const end = (jamId: string, userId: string) =>
+    run(jamId, async () => {
+      const room = rooms.get(jamId);
+      if (room) {
+        await apply(room, fastForward(room.state, now()));
+      }
+      const result = await endJam(db, userId, jamId);
+      room?.cancel?.();
+      rooms.delete(jamId);
+      room?.streams.closeAll();
+      return result;
+    });
+
+  const subscribe = (
+    jamId: string,
+    userId: string,
+    sessionId: string,
+    signal?: AbortSignal
+  ) =>
+    run(jamId, async () => {
+      signal?.throwIfAborted();
+      const { room, member } = await memberRoom(jamId, userId);
+      const memberId = member.id;
+      const turn = reduce(
+        room.state,
+        { op: "presence", memberId, openStreams: member.openStreams + 1 },
+        now()
+      );
+      const event = turn.events.at(-1);
+      if (event?.type !== "commit") {
+        throw new Error("Missing membership event");
+      }
+      const disconnect = () =>
+        run(jamId, async () => {
+          const current = room.state.members.find((m) => m.id === memberId);
+          if (current && rooms.get(jamId) === room) {
+            await apply(
+              room,
+              reduce(
+                room.state,
+                {
+                  op: "presence",
+                  memberId,
+                  openStreams: current.openStreams - 1,
+                },
+                now()
+              )
+            );
+          }
+        });
+      await apply(room, turn, "normal", memberId);
+      try {
+        return await room.streams.open(
+          event,
+          memberId,
+          userId,
+          sessionId,
+          signal,
+          disconnect
+        );
+      } catch (error) {
+        disconnect().catch((reason) =>
+          console.error("Stream disconnect failed", reason)
+        );
+        throw error;
+      }
+    });
+
+  const revokeSession = async (sessionId: string) => {
+    await Promise.all(
+      Array.from(rooms.values(), (room) => room.streams.revoke(sessionId))
+    );
+  };
+
+  const telemetry = (
+    userId: string,
+    jamId: string,
+    report?: { sessionId: string; input: SyncReport }
+  ) =>
+    run(jamId, async () => {
+      const { room, member } = await memberRoom(jamId, userId);
+      const lease = room.streams.lease(member.id);
+      if (report && lease && lease !== report.sessionId) {
+        throw new ORPCError("FORBIDDEN");
+      }
+      if (report ? member.follow !== "on" : member.follow !== "diverged") {
+        return;
+      }
+      const sync = report?.input.sync ?? "syncing";
+      const updated: typeof member = {
+        ...member,
+        sync,
+        syncReason: null,
+        follow: sync === "diverged" ? "diverged" : "on",
+      };
+      const members = room.state.members.map((m) =>
+        m === member ? updated : m
+      );
+      await apply(room, commit(room.state, { ...room.state, members }, now()));
+    });
+
+  const observeSpotify = (
+    jamId: string,
+    memberId: string,
+    serverObservedAtMs: number,
+    sync: Member["sync"]
+  ) =>
+    run(jamId, async () => {
+      const room = await ready(jamId);
+      const member = room.state.members.find((m) => m.id === memberId);
+      if (member?.provider === "spotify" && member.follow === "on") {
+        await apply(
+          room,
+          reduce(
+            room.state,
+            {
+              op: "presence",
+              memberId,
+              openStreams: member.openStreams,
+              serverObservedAtMs,
+              sync,
+            },
+            now()
+          )
+        );
+      }
+    });
+
+  return {
+    command,
+    end,
+    leave,
+    mutate,
+    onMatchesResolved,
+    rehydrate,
+    now: () => clock.now(),
+    subscribe: (
+      jamId: string,
+      userId: string,
+      sessionId: string,
+      signal?: AbortSignal
+    ) =>
+      sessionTurn(sessionId, () => subscribe(jamId, userId, sessionId, signal)),
+    revokeSession: (sessionId: string) =>
+      sessionTurn(sessionId, () => revokeSession(sessionId)),
+    observeSpotify,
+    report: (userId: string, sessionId: string, input: SyncReport) =>
+      telemetry(userId, input.jamId, { sessionId, input }),
+    rejoin: (userId: string, jamId: string) => telemetry(userId, jamId),
+  };
+};
+
+export type JamRuntime = ReturnType<typeof createJamRuntime>;

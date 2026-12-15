@@ -46,9 +46,19 @@ const parseTrustedProxies = (value: string) =>
 export function createAuth(
   env: AuthConfig,
   database: Database,
-  desktopOrigins: readonly string[] = []
+  desktopOrigins: readonly string[] = [],
+  onSessionDeleted?: (sessionId: string) => Promise<void>
 ) {
   return betterAuth({
+    databaseHooks: {
+      session: {
+        delete: {
+          after: async ({ id }) => {
+            await onSessionDeleted?.(id);
+          },
+        },
+      },
+    },
     database: drizzleAdapter(database, {
       provider: "pg",
       schema,
