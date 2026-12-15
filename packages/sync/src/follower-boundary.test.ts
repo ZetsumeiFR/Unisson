@@ -429,7 +429,7 @@ test("a late end from the previous run cannot jump over 208 seconds of replay", 
     sample(216_000, 1000, chosen)
   );
   expect(manual.sync).toBe("diverged");
-  expect(impossible.sync).not.toBe("waitingTail");
+  expect([impossible.sync, impossible.actions]).toEqual(["synced", []]);
 });
 
 test("a credible early end is reversible when playback resumes before the tail", () => {

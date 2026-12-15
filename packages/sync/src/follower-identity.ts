@@ -3,8 +3,15 @@ import type { PlaybackState } from "./playback";
 import { positionAt } from "./playback";
 import type { Binding } from "./protocol";
 
+// Comparing two provider readings needs less slack than comparing a
+// provider's position with the room. Neither controls the seek threshold.
+const REPLAY_JITTER_MS = 250;
+const ROOM_POSITION_TOLERANCE_MS = 1500;
+
 interface Claim {
+  readonly at: number;
   readonly item: string;
+  readonly positionMs: number;
   readonly ref: Binding;
 }
 
@@ -27,6 +34,8 @@ type Ownership =
       readonly autoplay?: Autoplay;
       readonly claim: Claim;
       readonly incoming?: Claim;
+      readonly interrupted: boolean;
+      readonly unexpected: Identified;
     }
   | { readonly kind: "diverged" };
 
@@ -36,11 +45,8 @@ export interface Timeline {
   readonly playback: PlaybackState;
 }
 
-interface Launch {
-  readonly at: number;
-  readonly claim: Claim;
+interface Launch extends Claim {
   readonly effectAt: number;
-  readonly positionMs: number;
   readonly type: "play";
 }
 
@@ -51,12 +57,13 @@ interface Measured {
 
 interface Starting {
   readonly launch: Launch;
+  readonly outgoing: Claim | null;
   readonly previous: Measured | null;
 }
 
 // Position and end reports describe a particular run of a recording. A play
 // starts a new run even when the item and provider ids are unchanged.
-type Progress = "tracking" | "ended" | Starting;
+type Progress = "unstarted" | "tracking" | "ended" | Starting;
 
 interface Frame {
   readonly observed: Measured | null;
@@ -108,6 +115,21 @@ export const inTail = ({ timeline, progress }: Frame, ms: number) => {
 
 type Confirmed = Extract<Ownership, { kind: "owned" | "suspect" }>;
 
+// A room seek or a new binding can introduce another local tail. In that
+// case, use the listener's own clock and progress to establish continuity.
+const uninterrupted = (previous: Identified, current: Identified) => {
+  const duration =
+    current.track.providerDurationMs ?? previous.track.providerDurationMs;
+  const advance = current.positionMs - previous.positionMs;
+  const elapsed = current.measuredAtMs - previous.measuredAtMs;
+  return (
+    (duration === undefined ||
+      Math.max(previous.positionMs, current.positionMs) <= duration) &&
+    advance >= -REPLAY_JITTER_MS &&
+    advance <= elapsed + REPLAY_JITTER_MS
+  );
+};
+
 const foreignIdentity = (
   frame: Frame,
   owner: Confirmed,
@@ -125,7 +147,12 @@ const foreignIdentity = (
     inTail(frame, sample.measuredAtMs)
   ) {
     if (owner.kind === "suspect") {
-      return owner;
+      // The title was already unexpected before this local end. Seeing it
+      // again is confirmation, not evidence that the provider auto-advanced.
+      return same(sample.track, owner.unexpected.track) &&
+        (!owner.interrupted || uninterrupted(owner.unexpected, sample))
+        ? { kind: "diverged" }
+        : owner;
     }
     return {
       kind: "owned",
@@ -136,7 +163,13 @@ const foreignIdentity = (
   }
   return owner.kind === "suspect"
     ? { kind: "diverged" }
-    : { kind: "suspect", claim, autoplay };
+    : {
+        kind: "suspect",
+        claim,
+        autoplay,
+        unexpected: sample,
+        interrupted: false,
+      };
 };
 
 const observeTransport = (owner: Ownership, sample: Observation): Ownership => {
@@ -180,7 +213,7 @@ const identify = (frame: Frame, sample: Observation): Ownership => {
   return foreignIdentity(frame, owner, sample);
 };
 
-const request = (owner: Ownership, { claim, effectAt }: Launch): Ownership => {
+const request = (owner: Ownership, claim: Launch): Ownership => {
   // A late measurement may have frozen playback before an already issued
   // command. Only explicit rejoin can override confirmed divergence.
   if (owner.kind === "diverged") {
@@ -197,7 +230,10 @@ const request = (owner: Ownership, { claim, effectAt }: Launch): Ownership => {
     // Rewinding an owned occurrence is not an initial takeover. The known
     // autoplay can still be visible while the replacement is loading.
     if (owner.autoplay) {
-      return { ...owner, autoplay: { ...owner.autoplay, untilMs: effectAt } };
+      return {
+        ...owner,
+        autoplay: { ...owner.autoplay, untilMs: claim.effectAt },
+      };
     }
     return { kind: "owned", claim, transport: "active" };
   }
@@ -215,9 +251,39 @@ const continuous = (previous: Timeline, next: Timeline) => {
   );
 };
 
+const currentClaim = (claim: Claim, timeline: Timeline) =>
+  claim.item === timeline.playback.currentItemId &&
+  same(claim.ref, timeline.binding);
+
+const carryProgress = (frame: Frame, next: Timeline): Progress => {
+  const { timeline, progress } = frame;
+  // Only ownership can outlive an occurrence. Neither a pending start nor
+  // an observed end says anything about a different item or binding.
+  if (
+    timeline.playback.currentItemId !== next.playback.currentItemId ||
+    !same(timeline.binding, next.binding)
+  ) {
+    return "unstarted";
+  }
+  if (progress === "ended" && !continuous(timeline, next)) {
+    return "tracking";
+  }
+  return progress;
+};
+
 const carryOwner = ({ owner, timeline }: Frame, next: Timeline): Ownership => {
-  if (!("autoplay" in owner && owner.autoplay)) {
+  if (owner.kind !== "owned" && owner.kind !== "suspect") {
     return owner;
+  }
+  if (continuous(timeline, next)) {
+    return owner;
+  }
+  // A discontinuous seek can create a new tail. Keep the command freeze
+  // but do not assume that this tail followed the prior playback interval.
+  const carried =
+    owner.kind === "suspect" ? { ...owner, interrupted: true } : owner;
+  if (!owner.autoplay) {
+    return carried;
   }
   const prior = timeline.playback;
   const { playback } = next;
@@ -230,39 +296,42 @@ const carryOwner = ({ owner, timeline }: Frame, next: Timeline): Ownership => {
     playback.anchorServerTimeMs ===
       prior.anchorServerTimeMs +
         (prior.canonicalDurationMs - prior.anchorPositionMs) / prior.rate;
-  if (next.binding && (natural || continuous(timeline, next))) {
-    return owner;
+  if (next.binding && natural) {
+    return carried;
   }
   return {
-    ...owner,
+    ...carried,
     autoplay: { ...owner.autoplay, untilMs: Number.NEGATIVE_INFINITY },
   };
 };
 
 const advance = (frame: Frame, change: Change): Frame => {
   if (change.type === "play") {
-    // A previous request is not proof of what was actually in the player.
+    const prior = "claim" in frame.owner ? frame.owner.claim : null;
     const repeated =
-      "claim" in frame.owner &&
-      same(frame.observed?.sample.track ?? null, change.claim.ref);
+      prior && same(frame.observed?.sample.track ?? null, change.ref);
+    const outgoing =
+      prior && prior.item !== change.item && same(prior.ref, change.ref)
+        ? prior
+        : null;
     return {
       observed: frame.observed,
       timeline: frame.timeline,
       owner: request(frame.owner, change),
-      progress: {
-        launch: change,
-        previous: repeated ? frame.observed : null,
-      },
+      progress: currentClaim(change, frame.timeline)
+        ? {
+            launch: change,
+            outgoing,
+            previous: repeated ? frame.observed : null,
+          }
+        : frame.progress,
     };
   }
-  // An early local end survives a pause/resume, but not a seek or a new item.
-  const resetEnd =
-    frame.progress === "ended" && !continuous(frame.timeline, change.timeline);
   return {
     observed: frame.observed,
     timeline: change.timeline,
     owner: carryOwner(frame, change.timeline),
-    progress: resetEnd ? "tracking" : frame.progress,
+    progress: carryProgress(frame, change.timeline),
   };
 };
 
@@ -302,7 +371,7 @@ export const revise = (
 
 export const played = (
   history: IdentityHistory,
-  claim: Claim,
+  claim: Pick<Claim, "item" | "ref">,
   positionMs: number,
   at: number,
   startupMs: number
@@ -310,7 +379,13 @@ export const played = (
   cursor: history.cursor,
   changes: [
     ...history.changes,
-    { type: "play", claim, positionMs, at, effectAt: at + startupMs },
+    {
+      type: "play",
+      ...claim,
+      positionMs,
+      at,
+      effectAt: at + startupMs,
+    },
   ],
 });
 
@@ -318,21 +393,40 @@ const project = (observed: Observation, ms: number) =>
   observed.positionMs + (observed.isPlaying ? ms - observed.measuredAtMs : 0);
 
 const stillPrevious = (
-  { launch, previous }: Starting,
-  sample: Identified,
-  maxDriftMs: number
+  { launch, outgoing, previous }: Starting,
+  sample: Identified
 ) => {
-  if (!(previous && same(sample.track, launch.claim.ref))) {
+  if (!same(sample.track, launch.ref)) {
     return false;
   }
   const { positionMs, measuredAtMs } = sample;
-  const outgoing = Math.min(
-    launch.claim.ref.providerDurationMs,
-    project(previous.sample, measuredAtMs)
-  );
   const elapsed = measuredAtMs - launch.at;
   const advanceMs = positionMs - launch.positionMs;
-  const matchesOld = Math.abs(positionMs - outgoing) <= maxDriftMs;
+  const outsideLaunch =
+    advanceMs < -REPLAY_JITTER_MS || advanceMs > elapsed + REPLAY_JITTER_MS;
+  // The earlier command could have taken effect at any time after dispatch.
+  // Its reachable range can veto a physically impossible new position, never
+  // confer ownership. A point estimate would miss slow provider effects.
+  if (outgoing && outsideLaunch) {
+    const furthest = Math.min(
+      outgoing.ref.providerDurationMs,
+      outgoing.positionMs + (measuredAtMs - outgoing.at)
+    );
+    if (
+      positionMs >= outgoing.positionMs - REPLAY_JITTER_MS &&
+      positionMs <= furthest + REPLAY_JITTER_MS
+    ) {
+      return true;
+    }
+  }
+  if (!previous) {
+    return false;
+  }
+  const projected = Math.min(
+    launch.ref.providerDurationMs,
+    project(previous.sample, measuredAtMs)
+  );
+  const matchesOld = Math.abs(positionMs - projected) <= REPLAY_JITTER_MS;
   // A discontinuity into the requested position proves an early effect.
   // Conversely, uninterrupted progress on the outgoing timeline is not a
   // restart just because an estimated latency elapsed.
@@ -344,8 +438,6 @@ const stillPrevious = (
   ) {
     return false;
   }
-  const outsideLaunch =
-    advanceMs < -maxDriftMs || advanceMs > elapsed + maxDriftMs;
   if (matchesOld && previous.followsRoom && outsideLaunch) {
     return true;
   }
@@ -354,15 +446,16 @@ const stillPrevious = (
 
 const priorRun = (
   { progress, timeline, observed }: Frame,
-  sample: Observation,
-  maxDriftMs: number
+  sample: Observation
 ) => {
-  if (!identifiable(sample)) {
+  // Before launch, an outgoing end can resolve transport uncertainty. There
+  // is no incoming progress to qualify it against or let it settle yet.
+  if (progress === "unstarted" || !identifiable(sample)) {
     return false;
   }
   const { binding, playback, offsetMs } = timeline;
   const starting = typeof progress === "object";
-  if (starting && stillPrevious(progress, sample, maxDriftMs)) {
+  if (starting && stillPrevious(progress, sample)) {
     return true;
   }
   if (sample.phase !== "ended" || !binding || !same(sample.track, binding)) {
@@ -372,10 +465,7 @@ const priorRun = (
   if (starting) {
     // Until the first live match there is no position history for this run.
     // The room alone can corroborate an early end, never the outgoing player.
-    return (
-      progress.launch.claim.item !== playback.currentItemId ||
-      binding.providerDurationMs > room + maxDriftMs
-    );
+    return binding.providerDurationMs > room + ROOM_POSITION_TOLERANCE_MS;
   }
   // Cached terminal reports can outlive even the first fresh progress event.
   // An end must be reachable from the room or from the player's own progress
@@ -386,48 +476,40 @@ const priorRun = (
       : 0;
   const end =
     sample.positionMs > 0 ? sample.positionMs : binding.providerDurationMs;
-  return end > Math.max(room, local) + maxDriftMs;
+  return end > Math.max(room, local) + ROOM_POSITION_TOLERANCE_MS;
 };
 
 const progressAfter = (
   { timeline, progress, owner }: Frame,
   sample: Observation
 ): Progress => {
-  if (!identifiable(sample)) {
-    return progress;
-  }
-  if (typeof progress === "object") {
-    if (!same(sample.track, progress.launch.claim.ref)) {
-      return progress;
-    }
-    return sample.phase === "ended" ? "ended" : "tracking";
-  }
   if (
+    progress === "unstarted" ||
+    !identifiable(sample) ||
     !same(sample.track, timeline.binding) ||
     beforeAnchor(timeline, sample.measuredAtMs)
   ) {
     return progress;
   }
-  if (sample.phase === "playing") {
+  if (
+    sample.phase === "playing" ||
+    (typeof progress === "object" && sample.phase === "paused")
+  ) {
     return "tracking";
   }
   if (sample.phase !== "ended") {
     return progress;
   }
-  // A local end can shorten the current run, never the incoming occurrence
-  // whose launch is still being decided in this very batch.
   const current =
+    typeof progress === "object" ||
     owner.kind === "free" ||
-    (owner.kind === "owned" &&
-      owner.claim.item === timeline.playback.currentItemId &&
-      same(owner.claim.ref, timeline.binding));
+    (owner.kind === "owned" && currentClaim(owner.claim, timeline));
   return current ? "ended" : progress;
 };
 
 const measured = (
   { timeline, observed }: Frame,
-  sample: Observation,
-  maxDriftMs: number
+  sample: Observation
 ): Measured | null => {
   if (!identifiable(sample) || sample.phase === "ended") {
     return observed;
@@ -436,14 +518,13 @@ const measured = (
   const expected = positionAt(playback, sample.measuredAtMs + offsetMs);
   const followsRoom =
     same(sample.track, binding) &&
-    Math.abs(sample.positionMs - expected) <= maxDriftMs;
+    Math.abs(sample.positionMs - expected) <= ROOM_POSITION_TOLERANCE_MS;
   return { sample, followsRoom };
 };
 
 export const observeIdentity = (
   history: IdentityHistory,
-  fresh: readonly (Observation | null)[],
-  maxDriftMs: number
+  fresh: readonly (Observation | null)[]
 ) => {
   let { cursor } = history;
   const { changes } = history;
@@ -463,12 +544,12 @@ export const observeIdentity = (
     }
     // A replay's previous state cannot confirm ownership, settle a command
     // or supply drift. An end alone never proves that a new run has started.
-    if (priorRun(cursor, sample, maxDriftMs)) {
+    if (priorRun(cursor, sample)) {
       continue;
     }
     accepted.push(sample);
     cursor = {
-      observed: measured(cursor, sample, maxDriftMs),
+      observed: measured(cursor, sample),
       timeline: cursor.timeline,
       owner: identify(cursor, sample),
       progress: progressAfter(cursor, sample),

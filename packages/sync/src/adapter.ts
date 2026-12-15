@@ -1,6 +1,7 @@
 import type { Binding } from "./protocol";
 
-export type ProviderRef = Pick<Binding, "provider" | "providerTrackId">;
+export type ProviderRef = Pick<Binding, "provider" | "providerTrackId"> &
+  Partial<Pick<Binding, "providerDurationMs">>;
 
 export interface Capabilities {
   readonly initialLatencyMs: number;

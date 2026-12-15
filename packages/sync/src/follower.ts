@@ -153,11 +153,7 @@ const acceptBatch = (
   }
   // Identity remains evidence during clock resync, even when a new anchor
   // makes that same sample unusable for drift or command settlement.
-  const { history, accepted } = observeIdentity(
-    state.history,
-    fresh,
-    MAX_DRIFT_MS
-  );
+  const { history, accepted } = observeIdentity(state.history, fresh);
   state.history = history;
   return accepted;
 };
