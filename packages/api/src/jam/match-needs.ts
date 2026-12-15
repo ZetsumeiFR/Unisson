@@ -8,6 +8,8 @@ import {
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Tx } from "./track-identity";
 
+export class ObsoleteMatch extends Error {}
+
 export const active = (jamId: string) =>
   and(eq(jam.id, jamId), eq(jam.status, "active"));
 export const present = (jamId: string) =>

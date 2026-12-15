@@ -6,6 +6,7 @@ import { ENV } from "../env";
 import { createAppleCatalog } from "../providers/apple-catalog";
 import { pickBest } from "../providers/matching";
 import { createSpotifyCatalog } from "../providers/spotify-catalog";
+import { ObsoleteMatch } from "./match-needs";
 import type { MatchChange, Need, Song, Track, Tx } from "./track-identity";
 import {
   affectedRooms,
@@ -13,7 +14,7 @@ import {
   findSource,
   lockCatalog,
 } from "./track-identity";
-import { createBudgetedYouTube, ObsoleteMatch } from "./youtube-quota";
+import { createBudgetedYouTube, YouTubeQuotaExceeded } from "./youtube-quota";
 
 interface Catalogs {
   apple?: ReturnType<typeof createAppleCatalog>;
@@ -109,7 +110,8 @@ const lookup = async (
   db: Database,
   jamId: string,
   recording: Track,
-  need: Need
+  need: Need,
+  hasFallback: boolean
 ) => {
   const { isrc } = recording;
   if (need.provider === "youtube_music") {
@@ -128,6 +130,9 @@ const lookup = async (
       : await enabled(clients.apple).findByIsrc(isrc, need.storefront);
     if (song) {
       return { song, method: "isrc" } as const;
+    }
+    if (hasFallback) {
+      return { song: null, method: "search" } as const;
     }
   }
   const items = spotify
@@ -190,25 +195,42 @@ const recover = async (tx: Tx, recording: Track, isrc: string, at: Date) => {
   return target;
 };
 
-const persistLookup = async (
-  tx: Tx,
-  recording: Track,
-  need: Need,
-  result: Awaited<ReturnType<typeof lookup>>,
-  checkedAt: Date,
-  hadMatch: boolean
-) => {
+const currentLookup = async (tx: Tx, recording: Track) => {
   await lockCatalog(tx);
   const [current] = await tx
     .select()
     .from(track)
     .where(eq(track.id, recording.id));
   if (
-    !current ||
-    current.isrc !== recording.isrc ||
+    current?.isrc !== recording.isrc ||
     current.sourceProvider !== recording.sourceProvider ||
     current.sourceId !== recording.sourceId
   ) {
+    return null;
+  }
+  return current;
+};
+
+const persistLookup = async (
+  tx: Tx,
+  recording: Track,
+  need: Need,
+  result: Awaited<ReturnType<typeof lookup>>,
+  checkedAt: Date,
+  cached: typeof match.$inferSelect | null
+) => {
+  const current = await currentLookup(tx, recording);
+  if (!current) {
+    return null;
+  }
+  const hadMatch = !!cached;
+  if (cached?.status === "matched" && result.method === "search") {
+    await tx
+      .update(match)
+      .set({ checkedAt })
+      .where(
+        and(eq(match.id, cached.id), eq(match.checkedAt, cached.checkedAt))
+      );
     return null;
   }
   if (result.method === "isrc") {
@@ -242,6 +264,8 @@ const persistLookup = async (
 };
 
 const weekMs = 7 * 86_400_000;
+const pairKey = ({ jamId, trackId }: MatchChange) =>
+  JSON.stringify([jamId, trackId]);
 
 export const createResolver = ({
   now = Date.now,
@@ -318,6 +342,7 @@ export const createResolver = ({
     const { recording, cached } = row;
     if (
       cached &&
+      cached.checkedAt.getTime() !== 0 &&
       (cached.status === "matched" ||
         now() - cached.checkedAt.getTime() <= weekMs)
     ) {
@@ -325,24 +350,33 @@ export const createResolver = ({
     }
     let result: Awaited<ReturnType<typeof lookup>>;
     let checkedAt = new Date(now());
+    let deniedDay: string | undefined;
     try {
-      result = await lookup(clients(), db, jamId, recording, need);
+      result = await lookup(
+        clients(),
+        db,
+        jamId,
+        recording,
+        need,
+        cached?.status === "matched"
+      );
     } catch (error) {
-      if (
-        !(
-          error instanceof ORPCError && error.code === "YOUTUBE_QUOTA_EXHAUSTED"
-        )
-      ) {
+      if (!(error instanceof YouTubeQuotaExceeded)) {
         throw error;
       }
-      // No actual check took place. Keep this stale; the daily budget gate
-      // prevents another request until the Pacific day changes.
+      // This is a day-scoped deferral, not a seven-day catalogue miss.
+      deniedDay = error.day;
       result = { song: null, method: "search" };
       checkedAt = new Date(0);
     }
-    return db.transaction((tx) =>
-      persistLookup(tx, recording, need, result, checkedAt, !!cached)
+    const written = await db.transaction((tx) =>
+      persistLookup(tx, recording, need, result, checkedAt, cached)
     );
+    return {
+      id: written?.id ?? trackId,
+      changes: written?.changes ?? [],
+      deniedDay,
+    };
   };
   const pending = new Map<string, ReturnType<typeof resolveNeed>>();
   const sharedNeed = async (
@@ -356,6 +390,14 @@ export const createResolver = ({
     if (shared) {
       try {
         const result = await shared;
+        if (
+          result?.deniedDay &&
+          result.deniedDay !== clients().youtube?.today()
+        ) {
+          // A new-day listener must recheck its own live window and budget.
+          // Successful responses remain shareable across midnight.
+          return sharedNeed(db, jamId, trackId, need);
+        }
         // The owning batch publishes and schedules these changes.
         return { id: result?.id ?? trackId, changes: [] };
       } catch (error) {
@@ -381,7 +423,8 @@ export const createResolver = ({
   ) => {
     let targetId = trackId;
     const refreshJamIds = new Set<string>();
-    const notifications = new Map<string, MatchChange>();
+    const changedPairs = new Set<string>();
+    const changedTracks = new Set<string>();
     // A previous need may have recovered an ISRC or merged this recording.
     const resolveNext = async (index: number): Promise<void> => {
       const need = needs[index];
@@ -392,10 +435,8 @@ export const createResolver = ({
         const result = await sharedNeed(db, jamId, targetId, need);
         targetId = result.id;
         for (const change of result.changes) {
-          notifications.set(
-            JSON.stringify([change.jamId, change.trackId]),
-            change
-          );
+          changedPairs.add(pairKey(change));
+          changedTracks.add(change.trackId);
           if (change.refresh) {
             refreshJamIds.add(change.jamId);
           }
@@ -408,7 +449,8 @@ export const createResolver = ({
       return resolveNext(index + 1);
     };
     await resolveNext(0);
-    await publish([...notifications.values()]);
+    const live = await affectedRooms(db, [...changedTracks]);
+    await publish(live.filter((change) => changedPairs.has(pairKey(change))));
     return refreshJamIds;
   };
   return { search, resolveTrack, ensureMatches, publish };

@@ -292,7 +292,8 @@ const refresh = async (resolver: Resolver, db: Database, jamId: string) => {
     .from(jamMember)
     .innerJoin(jam, eq(jam.id, jamMember.jamId))
     .innerJoin(providerLink, linked)
-    .where(and(active(jamId), present(jamId)));
+    .where(and(active(jamId), present(jamId)))
+    .orderBy(jamMember.joinOrdinal);
   const needs = new Map<string, Need>();
   for (const member of members) {
     const need = catalog(member.provider, member.storefront);

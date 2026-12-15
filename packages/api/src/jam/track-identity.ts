@@ -196,20 +196,34 @@ const chooseRecording = async (
 
 const moveSource = async (
   tx: Tx,
-  from: string,
+  previous: Track,
   entry: Source,
   checkedAt: Date
 ) => {
+  const from = previous.id;
   // The composite queue FK cascades just this source's occurrences, including
   // played/removed items, without changing their durations or playback anchor.
   await tx
     .update(source)
     .set({ trackId: entry.trackId })
     .where(sameId(entry.provider, entry.providerTrackId));
+  // When an unidentified row is absorbed, retain independent playback hits
+  // before the orphan is deleted. A split leaves those slots on the old
+  // recording; only the corrected source follows the moving occurrences.
+  const transferable = sql`(
+    (src.provider = ${entry.provider} and src.provider_track_id = ${entry.providerTrackId})
+    or (${previous.isrc === null} and (src.status = 'matched' or src.provider = 'youtube_music')
+      and not exists (select 1 from ${source} where track_id = ${from}))
+  )`;
+  await tx.execute(sql`
+    delete from ${match} as dest using ${match} as src
+    where dest.track_id = ${entry.trackId} and src.track_id = ${from}
+      and ${transferable} and dest.provider = src.provider and dest.storefront = src.storefront
+      and dest.status = 'unavailable' and src.status = 'matched'
+  `);
   await tx.execute(sql`
     update ${match} as src set track_id = ${entry.trackId}
-    where src.track_id = ${from} and src.provider = ${entry.provider}
-      and src.provider_track_id = ${entry.providerTrackId} and not exists (
+    where src.track_id = ${from} and ${transferable} and not exists (
         select 1 from ${match} as dest where dest.track_id = ${entry.trackId}
           and dest.provider = src.provider and dest.storefront = src.storefront
       )
@@ -229,17 +243,17 @@ export interface MatchChange {
   trackId: string;
 }
 
-// Collect the audience in the writing transaction, before a new add inserts
-// its own occurrence. Only queues that already show the track need a signal.
+// Collect the audience before a new add inserts its own occurrence.
+// Long-running batches recheck the same active queues before publication.
 export const affectedRooms = async (
-  tx: Tx,
+  db: Database | Tx,
   trackIds: string[],
   invalidated: string[] = []
 ): Promise<MatchChange[]> => {
   if (!trackIds.length) {
     return [];
   }
-  const rooms = await tx
+  const rooms = await db
     .selectDistinct({ jamId: jam.id, trackId: queueItem.trackId })
     .from(queueItem)
     .innerJoin(jam, eq(jam.id, queueItem.jamId))
@@ -256,38 +270,38 @@ export const affectedRooms = async (
   }));
 };
 
-// A prior text hit/miss doesn't answer a newly possible exact lookup.
-// YouTube has no ISRC endpoint; keep its independent 7-day negative cache.
+// Confirmation of the same code doesn't change another storefront's query.
+// Reopen misses only for a new code, and evict a substitute only when its
+// provider ID is bound to a different recording.
 const invalidate = async (
   tx: Tx,
   previous: Track | undefined,
   recording: Track,
-  entry: Source,
-  stronger: boolean
+  entry: Source
 ) => {
   const changedCode = previous && previous.isrc !== recording.isrc;
   const corrected = changedCode && previous.id === recording.id;
-  const verified = stronger && entry.evidence !== "inferred";
-  const noEarlierProof = sql`not exists (
-    select 1 from ${source} where track_id = ${recording.id}
-    and evidence <> 'inferred'
-  )`;
-  const outdated = and(
-    eq(match.trackId, recording.id),
-    ne(match.provider, "youtube_music"),
-    or(eq(match.method, "search"), eq(match.status, "unavailable")),
-    corrected ? undefined : noEarlierProof
-  );
+  if (corrected) {
+    // Keep an existing substitute playable until an exact result for the
+    // corrected ISRC is committed. Epoch means the lookup is due, not absent.
+    await tx
+      .update(match)
+      .set({ checkedAt: new Date(0) })
+      .where(
+        and(
+          eq(match.trackId, recording.id),
+          ne(match.provider, "youtube_music"),
+          eq(match.method, "search")
+        )
+      );
+  }
   const obsolete = await tx
     .delete(match)
     .where(
-      or(
-        and(
-          eq(match.provider, entry.provider),
-          eq(match.providerTrackId, entry.providerTrackId),
-          ne(match.trackId, recording.id)
-        ),
-        corrected || verified ? outdated : undefined
+      and(
+        eq(match.provider, entry.provider),
+        eq(match.providerTrackId, entry.providerTrackId),
+        ne(match.trackId, recording.id)
       )
     )
     .returning({ id: match.trackId });
@@ -343,15 +357,9 @@ export const bindSource = async (
   const recording = await chooseRecording(tx, previous, details, isrc);
   const entry = { ...details, trackId: recording.id, id: crypto.randomUUID() };
   if (previous && previous.id !== recording.id) {
-    await moveSource(tx, previous.id, entry, checkedAt);
+    await moveSource(tx, previous, entry, checkedAt);
   }
-  const invalidated = await invalidate(
-    tx,
-    previous,
-    recording,
-    entry,
-    stronger
-  );
+  const invalidated = await invalidate(tx, previous, recording, entry);
   const [stored] = await tx
     .insert(source)
     .values(entry)

@@ -4,27 +4,33 @@ import { apiQuotaUsage } from "@unisson/db/schema/unisson";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   createYouTubeCatalog,
-  YouTubeForbidden,
+  YouTubeDenied,
 } from "../providers/youtube-catalog";
-import { needsYouTube } from "./match-needs";
+import { needsYouTube, ObsoleteMatch } from "./match-needs";
 
 type Spend = { userId: string } | { jamId: string; trackId: string };
 interface Reservation {
   readonly day: string;
   readonly spend: Spend;
 }
-export class ObsoleteMatch extends Error {}
 
 const pacific = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "America/Los_Angeles",
 });
-const exhausted = () =>
-  new ORPCError("YOUTUBE_QUOTA_EXHAUSTED", {
-    status: 429,
-    message: "Quota YouTube du jour épuisé, réessaie demain.",
-  });
-const isExhausted = (error: unknown) =>
-  error instanceof ORPCError && error.code === "YOUTUBE_QUOTA_EXHAUSTED";
+export class YouTubeQuotaExceeded extends ORPCError<
+  "YOUTUBE_QUOTA_EXHAUSTED",
+  undefined
+> {
+  readonly day: string;
+  constructor(day: string, options?: ErrorOptions) {
+    super("YOUTUBE_QUOTA_EXHAUSTED", {
+      cause: options?.cause,
+      status: 429,
+      message: "Quota YouTube du jour épuisé, réessaie demain.",
+    });
+    this.day = day;
+  }
+}
 
 const interactive = "youtube:search";
 const personal = (userId: string) => `${interactive}:${userId}`;
@@ -45,7 +51,7 @@ const reserve = (db: Database, { day, spend }: Reservation) =>
         })
         .returning();
       if (!usage || usage.count > limit) {
-        throw exhausted();
+        throw new YouTubeQuotaExceeded(day);
       }
     };
     if ("jamId" in spend) {
@@ -89,7 +95,6 @@ export const createBudgetedYouTube = (apiKey: string, now: () => number) => {
   const youtube = createYouTubeCatalog(apiKey);
   type Results = Awaited<ReturnType<typeof youtube.search>>;
   interface Flight {
-    day: string;
     response: Promise<Results>;
   }
   const cache = new Map<string, { expires: number; items: Results }>();
@@ -105,17 +110,17 @@ export const createBudgetedYouTube = (apiKey: string, now: () => number) => {
     try {
       return await youtube.search(query);
     } catch (error) {
-      if (!(error instanceof YouTubeForbidden)) {
+      if (!(error instanceof YouTubeDenied)) {
         throw error;
       }
       if (error.reasons.some((reason) => quotaReasons.has(reason))) {
         if (reservation.day === today()) {
           blockedDay = reservation.day;
         }
-        throw exhausted();
+        throw new YouTubeQuotaExceeded(reservation.day, { cause: error });
       }
       // videos.list is only reached after search.list consumed its debit.
-      if (error.endpoint === "search") {
+      if (error.status === 403 && error.endpoint === "search") {
         await refund(db, reservation);
       }
       throw new ORPCError("YOUTUBE_UNAVAILABLE", {
@@ -132,12 +137,12 @@ export const createBudgetedYouTube = (apiKey: string, now: () => number) => {
   ): Promise<Flight> => {
     const reservation = { day: today(), spend };
     if (reservation.day === blockedDay) {
-      throw exhausted();
+      throw new YouTubeQuotaExceeded(reservation.day);
     }
     try {
       await reserve(db, reservation);
     } catch (error) {
-      if (isExhausted(error) && reservation.day !== today()) {
+      if (error instanceof YouTubeQuotaExceeded && error.day !== today()) {
         return request(db, query, spend);
       }
       throw error;
@@ -148,7 +153,7 @@ export const createBudgetedYouTube = (apiKey: string, now: () => number) => {
       await refund(db, reservation);
       return request(db, query, spend);
     }
-    return { day: reservation.day, response: dispatch(db, query, reservation) };
+    return { response: dispatch(db, query, reservation) };
   };
   // Joining a live fetch costs no additional search.list call. It still
   // requires headroom in the global and this caller's personal budget.
@@ -173,7 +178,7 @@ export const createBudgetedYouTube = (apiKey: string, now: () => number) => {
           count >= (key === interactive ? interactiveLimit : personalLimit)
       )
     ) {
-      throw exhausted();
+      throw new YouTubeQuotaExceeded(day);
     }
     return day;
   };
@@ -204,7 +209,10 @@ export const createBudgetedYouTube = (apiKey: string, now: () => number) => {
       try {
         return await flight.response;
       } catch (error) {
-        if (isExhausted(error) && flight.day !== admittedDay) {
+        if (
+          error instanceof YouTubeQuotaExceeded &&
+          error.day !== admittedDay
+        ) {
           return search(db, query, userId);
         }
         throw error;
@@ -238,6 +246,7 @@ export const createBudgetedYouTube = (apiKey: string, now: () => number) => {
   return {
     search,
     getVideo,
+    today,
     match: async (
       db: Database,
       query: string,

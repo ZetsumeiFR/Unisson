@@ -1170,6 +1170,124 @@ test.each(["matched", "unavailable", "provider failure"])(
   }
 );
 
+test.each(["exact", "missing", "error"])(
+  "Probe N: a corrected code upgrades a fallback only with a better result (%s)",
+  async (response) => {
+    const jamId = await inferRemaster();
+    const listener = client("apple");
+    const view = async () => (await listener.queue.list({ jamId })).upcoming;
+    expect(await view()).toMatchObject([{ providerTrackId: "apple2" }]);
+    overrides.clear();
+    const exact = hold("/v1/catalog/fr/songs", (url) => {
+      if (response === "missing") {
+        return Response.json({ data: [] });
+      }
+      if (response === "error") {
+        return new Response(null, { status: 503 });
+      }
+      return reply(url);
+    });
+    const old = { providerTrackId: "apple2" };
+    try {
+      await client().queue.add({ jamId, source });
+      const progress = await Promise.race([
+        exact.started.then(() => "lookup"),
+        app.drain().then(() => "idle"),
+      ]);
+      expect(progress).toBe("lookup");
+      expect(await view()).toMatchObject([old, old]);
+    } finally {
+      exact.release();
+    }
+    await app.drain();
+    const best = response === "exact" ? { providerTrackId: "apple1" } : old;
+    expect(await view()).toMatchObject([best, best]);
+    expect(await db.select().from(track)).toMatchObject([{ isrc: "ISRC1" }]);
+  }
+);
+
+test.each(["text", "negative", "exact"])(
+  "Probe N: US confirmation of an inferred ISRC preserves the FR %s slot and publishes once",
+  async (kind) => {
+    const host = client("youtube");
+    const { id: jamId, inviteCode: code } = await host.jam.create({
+      name: "Mix",
+    });
+    await db.insert(providerLink).values({
+      id: "us",
+      userId: "guest",
+      provider: "apple_music",
+      status: "linked",
+      appleStorefront: "us",
+    });
+    const fr = client("apple");
+    const us = client("guest");
+    await fr.jam.join({ code, provider: "apple_music" });
+    await us.jam.join({ code, provider: "apple_music" });
+    await app.drain();
+    const american = {
+      data: songs.data.map((song) => ({ ...song, id: "american" })),
+    };
+    const local = {
+      data: songs.data.map(({ attributes }) => ({
+        id: "fr-local",
+        attributes: { ...attributes, isrc: null },
+      })),
+    };
+    overrides.set("/v1/catalog/us/search", () =>
+      Response.json({ results: { songs: american } })
+    );
+    let exactCalls = 0;
+    overrides.set("/v1/catalog/fr/songs", () => {
+      exactCalls += 1;
+      if (exactCalls > 1) {
+        return new Response(null, { status: 503 });
+      }
+      return Response.json(kind === "exact" ? songs : { data: [] });
+    });
+    overrides.set("/v1/catalog/fr/search", () =>
+      Response.json({ results: kind === "negative" ? {} : { songs: local } })
+    );
+    const gate = hold("/v1/catalog/us/songs", () => Response.json(american));
+    const playable = async (member: ReturnType<typeof client>) => {
+      const [item] = (await member.queue.list({ jamId })).upcoming;
+      return item && !item.unavailable ? item.providerTrackId : null;
+    };
+    const views = () => Promise.all([playable(fr), playable(us)]);
+    const snapshots: (string | null)[][] = [];
+    onPublication = async () => {
+      snapshots.push(await views());
+    };
+    const french = { text: "fr-local", negative: null, exact: "apple1" }[kind];
+    const frenchSlot = () =>
+      db
+        .select()
+        .from(trackProviderMatch)
+        .where(eq(trackProviderMatch.storefront, "fr"));
+    await host.catalog.search({ jamId, q: "video" });
+    let before: Awaited<ReturnType<typeof frenchSlot>>;
+    try {
+      await host.queue.add({
+        jamId,
+        source: { provider: "youtube_music", id: "video1" },
+      });
+      await gate.started;
+      before = await frenchSlot();
+      expect(before).toMatchObject([{ providerTrackId: french }]);
+      expect(await views()).toEqual([french, null]);
+      expect(resolved).toEqual([]);
+    } finally {
+      gate.release();
+    }
+    await app.drain();
+    expect(await views()).toEqual([french, "american"]);
+    expect(snapshots).toEqual([[french, "american"]]);
+    expect(await frenchSlot()).toEqual(before);
+    expect(exactCalls).toBe(1);
+    expect(await db.select().from(track)).toMatchObject([{ isrc: "ISRC1" }]);
+  }
+);
+
 test.each(["leave", "remove", "switch", "end", "reorder", "second listener"])(
   "Probe H: delayed Apple lookup rechecks YouTube eligibility after %s",
   async (change) => {
@@ -1735,6 +1853,113 @@ test.each(["quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"])(
     expect(await search()).toMatchObject([{ id: "video1" }]);
   }
 );
+test.each([
+  "yesterday 403",
+  "yesterday 429",
+  "same day 403",
+  "yesterday success",
+])(
+  "Probe O: ten-track join shares only an applicable pending YouTube result (%s)",
+  async (schedule) => {
+    const a = await room();
+    const b = await room();
+    const listener = client("youtube");
+    const { queue } = client();
+    await queue.add({ jamId: a.id, source });
+    const { itemId } = await queue.add({ jamId: b.id, source });
+    if (!itemId) {
+      throw new Error("Missing current occurrence");
+    }
+    const append = async (index: number): Promise<void> => {
+      if (index <= 10) {
+        await queue.add({
+          jamId: b.id,
+          source: { ...source, id: `sp${index}` },
+        });
+        await append(index + 1);
+      }
+    };
+    await append(2);
+    await app.drain();
+    await db
+      .update(queueItem)
+      .set({ state: "current" })
+      .where(eq(queueItem.id, itemId));
+    await db
+      .update(jamPlayback)
+      .set({ currentQueueItemId: itemId })
+      .where(eq(jamPlayback.jamId, b.id));
+    const found = () =>
+      Response.json({ items: [{ id: { videoId: "video1" } }] });
+    const previous = hold("/youtube/v3/search", () => {
+      if (schedule === "yesterday success") {
+        return found();
+      }
+      return Response.json(
+        { error: { errors: [{ reason: "quotaExceeded" }] } },
+        { status: schedule === "yesterday 429" ? 429 : 403 }
+      );
+    });
+    const next = new Set<string>();
+    const windowStarted = Promise.withResolvers<void>();
+    try {
+      await listener.jam.join({
+        code: a.inviteCode,
+        provider: "youtube_music",
+      });
+      await previous.started;
+      if (schedule !== "same day 403") {
+        clock = pacificMidnight;
+      }
+      overrides.set("/youtube/v3/search", (url) => {
+        const q = url.searchParams.get("q") ?? "";
+        next.add(q);
+        if (next.has("Aya Song 2") && next.has("Aya Song 3")) {
+          windowStarted.resolve();
+        }
+        return q === "Aya Song 1" ? found() : Response.json({ items: [] });
+      });
+      await listener.jam.join({
+        code: b.inviteCode,
+        provider: "youtube_music",
+      });
+      await windowStarted.promise;
+    } finally {
+      previous.release();
+    }
+    await app.drain();
+    const view = await listener.queue.list({ jamId: b.id });
+    expect(view.version).toBe(10);
+    expect(view.upcoming).toHaveLength(9);
+    expect(view.current).toMatchObject(
+      schedule === "same day 403"
+        ? { id: itemId, unavailable: true }
+        : { id: itemId, providerTrackId: "video1", unavailable: false }
+    );
+    const retry = schedule === "yesterday 403" || schedule === "yesterday 429";
+    expect([...next].sort()).toEqual(
+      retry
+        ? ["Aya Song 1", "Aya Song 2", "Aya Song 3"]
+        : ["Aya Song 2", "Aya Song 3"]
+    );
+    expect(searches()).toHaveLength(retry ? 4 : 3);
+    const usage = await db
+      .select()
+      .from(apiQuotaUsage)
+      .orderBy(apiQuotaUsage.day);
+    if (schedule === "same day 403") {
+      expect(usage).toEqual([
+        { day: "2026-07-01", key: "youtube:match", count: 3 },
+      ]);
+    } else {
+      expect(usage).toEqual([
+        { day: "2026-07-01", key: "youtube:match", count: 1 },
+        { day: "2026-07-02", key: "youtube:match", count: retry ? 3 : 2 },
+      ]);
+    }
+  }
+);
+
 test("YouTube joins lazily match only the first three of ten, caching unavailable results for seven days", async () => {
   const { id: jamId, inviteCode: code } = await room();
   await Promise.all(
