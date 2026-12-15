@@ -1,0 +1,7 @@
+/node_modules
+/dist
+/src/env.ts
+*.log
+.env*
+!.env.example
+!.env.schema

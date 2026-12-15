@@ -1,0 +1,32 @@
+{
+  "name": "bridge",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "check-types": "tsc --noEmit",
+    "desktop:build": "varlock run -- bun scripts/tauri.ts build",
+    "desktop:dev": "varlock run -- bun scripts/tauri.ts dev",
+    "env:generate": "varlock codegen",
+    "tauri": "tauri",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@orpc/client": "catalog:",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-http": "^2.10.0",
+    "@tauri-apps/plugin-store": "^2.5.1",
+    "@unisson/api": "workspace:*",
+    "@unisson/sync": "workspace:*",
+    "socket.io-client": "^4.8.4"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/bun": "catalog:",
+    "@unisson/config": "workspace:*",
+    "typescript": "catalog:",
+    "varlock": "catalog:",
+    "vite": "^8.3.8"
+  }
+}
