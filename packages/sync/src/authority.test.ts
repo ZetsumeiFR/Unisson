@@ -1,7 +1,7 @@
 // allow: SIZE_OK — named authority scenarios share the same room and clock fixtures.
 import { expect, test } from "bun:test";
 import type { RoomState } from "./authority";
-import { fastForward, reduce } from "./authority";
+import { fastForward, reduce, startEpoch } from "./authority";
 import { ServerEvent } from "./protocol";
 
 const host = {
@@ -310,14 +310,48 @@ test("seek reschedules the remaining duration", () => {
   ]);
 });
 
-test("receipts keep only the latest 256 distinct commands", () => {
-  let current = room;
-  for (let i = 0; i <= 256; i += 1) {
-    current = reduce(current, { ...next, commandId: String(i) }, 500).state;
+test("commande rejouée après 300 commandes renvoie le reçu initial", () => {
+  const empty = { ...idle, queue: { ...idle.queue, upcoming: [] } };
+  const first = reduce(empty, play, 0);
+  expect(first.events).toMatchObject([{ type: "error", code: "EMPTY" }]);
+  let current = first.state;
+  for (let i = 1; i <= 300; i += 1) {
+    const result = reduce(
+      current,
+      {
+        ...actor,
+        commandId: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+        memberId: "g",
+        op: "add",
+        qv: 3,
+        item: { ...item(`t${i}`), addedByMemberId: "g" },
+      },
+      i * 100
+    );
+    if (i > 1) {
+      expect(result.events).toMatchObject([{ code: "CONFLICT" }]);
+    }
+    current = result.state;
   }
-  expect(current.receipts.size).toBe(256);
-  expect(current.receipts.has("0")).toBe(false);
-  expect(current.receipts.has("256")).toBe(true);
+  expect(current.queue.upcoming.map(({ id }) => id)).toEqual(["t1"]);
+  const retry = reduce(current, play, 30_001);
+  expect(retry.events).toEqual(first.events);
+  expect(retry.effects).toEqual([]);
+  expect(retry.state.playback.status).toBe("idle");
+});
+
+test("a new epoch starts with empty receipts", () => {
+  const first = reduce(room, next, 200);
+  const same = startEpoch(first.state, room.epoch);
+  expect(reduce(same, next, 300).events).toEqual(first.events);
+
+  const restarted = startEpoch(first.state, "restart");
+  expect(restarted.epoch).toBe("restart");
+  expect(restarted.receipts.size).toBe(0);
+  expect(reduce(restarted, next, 300).events).toMatchObject([
+    { type: "error", code: "CONFLICT" },
+  ]);
+  expect(first.state.receipts.has(next.commandId)).toBe(true);
 });
 
 test("a guest cannot replay the host's receipt", () => {

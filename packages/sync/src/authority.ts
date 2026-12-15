@@ -7,7 +7,6 @@ import { add, advance, move, remove } from "./queue";
 
 const GRACE_MS = 120_000;
 const OBSERVATION_MS = 60_000;
-const RECEIPT_LIMIT = 256;
 
 export interface RoomMember extends Omit<Member, "online" | "role"> {
   // When offline: disconnect time, extended through a valid Spotify observation.
@@ -30,6 +29,10 @@ export interface RoomState {
   >;
   readonly seq: number;
 }
+
+// Rehydration starts a new retry window only for a new runtime incarnation.
+export const startEpoch = (room: RoomState, epoch: string): RoomState =>
+  room.epoch === epoch ? room : { ...room, epoch, receipts: new Map() };
 
 type Transport = Readonly<{
   expect?: TransportCommand["expect"];
@@ -372,10 +375,6 @@ const commandTurn = (prior: Turn, cmd: Command, now: number): Turn => {
       ? { ...prior, events: [failure(state.jamId, result)] }
       : commit(state, result, now);
   const receipts = new Map(state.receipts);
-  const oldest = receipts.keys().next();
-  if (receipts.size >= RECEIPT_LIMIT && !oldest.done) {
-    receipts.delete(oldest.value);
-  }
   const [event] = turn.events;
   if (event) {
     receipts.set(cmd.commandId, { memberId: cmd.memberId, event });
