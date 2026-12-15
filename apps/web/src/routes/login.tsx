@@ -10,12 +10,16 @@ import { BrandLink } from "@/components/header";
 
 export const Route = createFileRoute("/login")({
   component: RouteComponent,
-  validateSearch: z.object({ redirect: redirectTarget }),
+  validateSearch: z.object({
+    redirect: redirectTarget,
+    // An invitation's "Créer un compte" opens the sign-up form directly.
+    view: z.literal("signup").optional().catch(undefined),
+  }),
 });
 
 function RouteComponent() {
-  const { redirect } = Route.useSearch();
-  const [showSignUp, setShowSignUp] = useState(false);
+  const { redirect, view } = Route.useSearch();
+  const [showSignUp, setShowSignUp] = useState(view === "signup");
   const handleSwitchToSignIn = useCallback(() => setShowSignUp(false), []);
   const handleSwitchToSignUp = useCallback(() => setShowSignUp(true), []);
 

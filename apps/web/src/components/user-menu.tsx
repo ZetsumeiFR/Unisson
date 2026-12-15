@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Button } from "@unisson/ui/components/button";
 import {
   DropdownMenu,
@@ -10,11 +10,14 @@ import {
   DropdownMenuTrigger,
 } from "@unisson/ui/components/dropdown-menu";
 import { Skeleton } from "@unisson/ui/components/skeleton";
-
 import { authClient } from "@/lib/auth-client";
+import { isInvitePath } from "@/lib/invite-link";
 
 export default function UserMenu() {
   const navigate = useNavigate();
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
   const { data: session, isPending } = authClient.useSession();
   const handleSignOut = () => {
     authClient.signOut({
@@ -36,7 +39,15 @@ export default function UserMenu() {
     return (
       <Button
         nativeButton={false}
-        render={<Link to="/login" />}
+        // An invitation is worth coming back to once signed in.
+        render={
+          <Link
+            search={{
+              redirect: isInvitePath(pathname) ? pathname : undefined,
+            }}
+            to="/login"
+          />
+        }
         variant="outline"
       >
         Se connecter
