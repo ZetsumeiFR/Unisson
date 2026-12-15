@@ -238,11 +238,16 @@ test("Apple browser JWT, storefront upsert, status and unlink", async () => {
     { userId, provider: "apple_music", appleStorefront: "fr" },
   ]);
   expect((await rpc.status()).apple.linked).toBe(true);
+  expect((await rpc.status()).apple.storefront).toBe("fr");
+  expect(
+    (await client(false, "other").providers.status()).apple.storefront
+  ).toBeNull();
   expect((await client(false, "other").providers.status()).apple.linked).toBe(
     false
   );
   await rpc.unlink({ provider: "apple_music" });
   expect((await rpc.status()).apple.linked).toBe(false);
+  expect((await rpc.status()).apple.storefront).toBeNull();
 });
 
 test("disabled Spotify never makes a request even with an existing account", async () => {

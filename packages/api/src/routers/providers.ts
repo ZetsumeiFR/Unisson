@@ -73,7 +73,12 @@ export const providersRouter = {
     };
     return {
       spotify: status("spotify", env.spotifyEnabled),
-      apple: status("apple_music", env.appleEnabled),
+      apple: {
+        ...status("apple_music", env.appleEnabled),
+        storefront:
+          links.find((row) => row.provider === "apple_music")
+            ?.appleStorefront ?? null,
+      },
       youtube: status("youtube_music", env.youtubeEnabled),
     };
   }),
