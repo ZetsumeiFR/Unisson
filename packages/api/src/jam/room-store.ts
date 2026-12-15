@@ -133,7 +133,8 @@ const persistMembers = async (tx: Tx, before: RoomState, after: RoomState) => {
 export const persistRoom = (
   db: Database,
   before: RoomState,
-  after: RoomState
+  after: RoomState,
+  signal?: AbortSignal
 ) =>
   db.transaction(async (tx) => {
     const { jamId, playback, hostMemberId, epoch } = after;
@@ -190,4 +191,5 @@ export const persistRoom = (
           playback.status === "idle" ? 0 : playback.anchorServerTimeMs,
       })
       .where(eq(jamPlayback.jamId, jamId));
+    signal?.throwIfAborted();
   });

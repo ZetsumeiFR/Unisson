@@ -222,6 +222,17 @@ export const inviteJamId = async (db: Database, code: string) => {
   return room.id;
 };
 
+// Only an empty, idle jam is vacant. A frozen timeline has no host until
+// the authority sees a live stream or a qualifying server observation.
+const vacant = async (tx: Tx, jamId: string) => {
+  const [room] = await tx
+    .select({ count: memberCount })
+    .from(jam)
+    .innerJoin(jamPlayback, eq(jamPlayback.jamId, jam.id))
+    .where(and(eq(jam.id, jamId), eq(jamPlayback.status, "idle")));
+  return room?.count === 0;
+};
+
 export const joinJam = (
   db: Database,
   userId: string,
@@ -247,10 +258,11 @@ export const joinJam = (
       .where(eq(jamMember.jamId, jamId));
     // Keep references to this member, but re-enter at the back of the host queue.
     const id = existing?.id ?? crypto.randomUUID();
+    const takeHost = !room.hostMemberId && (await vacant(tx, jamId));
     const values = {
       provider: provider ?? null,
       joinOrdinal: (last?.ordinal ?? 0) + 1,
-      role: room.hostMemberId ? "member" : "host",
+      role: takeHost ? "host" : "member",
       leftAt: null,
       joinedAt: new Date(),
     } as const;
@@ -265,7 +277,7 @@ export const joinJam = (
     if (!member) {
       throw new Error("Missing membership after join");
     }
-    if (!room.hostMemberId) {
+    if (takeHost) {
       await tx.update(jam).set({ hostMemberId: id }).where(eq(jam.id, jamId));
     }
     return member;

@@ -6,6 +6,7 @@ import { listQueue } from "./queue-store";
 
 type Commit = Extract<ServerEvent, { type: "commit" }>;
 interface Subscriber {
+  admittedAt?: number;
   close: () => Promise<void>;
   displaced: boolean;
   id: string;
@@ -91,7 +92,7 @@ export const createStreams = (db: Database, jamId: string) => {
 
   // Set iteration is subscription order. Only a new stream can reclaim a
   // lost lease; closing the winner never silently restarts another player.
-  const reconcile = (event: Commit, opening?: string) => {
+  const reconcile = (event: Commit) => {
     const clients = new Set(
       event.upsertMembers.filter(clientAdapter).map((m) => m.id)
     );
@@ -101,11 +102,11 @@ export const createStreams = (db: Database, jamId: string) => {
     }
     for (const subscriber of subscribers) {
       const { memberId, displaced } = subscriber;
-      if (displaced || !clients.has(memberId)) {
-        continue;
-      }
-      if (opening === memberId) {
-        displace(subscriber);
+      if (
+        subscriber.admittedAt === undefined ||
+        displaced ||
+        !clients.has(memberId)
+      ) {
         continue;
       }
       const prior = leases.get(memberId);
@@ -132,6 +133,7 @@ export const createStreams = (db: Database, jamId: string) => {
           s.memberId === memberId &&
           s.sessionId === sessionId &&
           s.id === leaseId &&
+          s.admittedAt !== undefined &&
           !s.displaced
       );
     if (!stream || stream.id !== leaseId) {
@@ -139,8 +141,20 @@ export const createStreams = (db: Database, jamId: string) => {
     }
   };
 
-  const publish = async (event: Commit, opening?: string) => {
-    reconcile(event, opening);
+  const publishPresence = (event: Commit) => {
+    reconcile(event);
+    for (const subscriber of subscribers) {
+      if (
+        subscriber.admittedAt !== undefined &&
+        subscriber.admittedAt < event.seq
+      ) {
+        publisher.publish(subscriber.id, event);
+      }
+    }
+  };
+
+  const publish = async (event: Commit) => {
+    reconcile(event);
     const views = new Map<string, ReturnType<typeof view>>();
     await Promise.all(
       Array.from(subscribers, async (subscriber) => {
@@ -149,6 +163,9 @@ export const createStreams = (db: Database, jamId: string) => {
           subscriber
             .close()
             .catch((error) => console.error("Stream removal failed", error));
+          return;
+        }
+        if (subscriber.admittedAt === undefined) {
           return;
         }
         const result = views.get(memberId) ?? view(db, jamId, userId);
@@ -166,15 +183,20 @@ export const createStreams = (db: Database, jamId: string) => {
     );
   };
 
-  const open = async (
-    event: Commit,
+  const open = (
     memberId: string,
     userId: string,
     sessionId: string,
     signal: AbortSignal | undefined,
-    disconnect: () => Promise<void>
+    connect: (
+      signal: AbortSignal,
+      admit: (seq: number) => void
+    ) => Promise<{
+      event: Commit;
+      initial: Awaited<ReturnType<typeof view>>;
+    }>,
+    disconnect: (release: () => boolean) => Promise<void>
   ) => {
-    const initial = await view(db, jamId, userId);
     signal?.throwIfAborted();
     const id = crypto.randomUUID();
     const controller = new AbortController();
@@ -194,20 +216,19 @@ export const createStreams = (db: Database, jamId: string) => {
       close: () => {
         if (!closing) {
           signal?.removeEventListener("abort", abort);
-          subscribers.delete(subscriber);
-          if (leases.get(memberId) === subscriber) {
-            leases.delete(memberId);
-          }
           controller.abort();
-          closing = disconnect();
+          closing = disconnect(() => {
+            subscribers.delete(subscriber);
+            if (leases.get(memberId) === subscriber) {
+              leases.delete(memberId);
+            }
+            return subscriber.admittedAt !== undefined;
+          });
         }
         return closing;
       },
     };
-    const member = event.upsertMembers.find((m) => m.id === memberId);
-    if (member && clientAdapter(member)) {
-      leases.set(memberId, subscriber);
-    }
+    // Pending requests must be revocable but confer neither presence nor a lease.
     subscribers.add(subscriber);
     signal?.addEventListener("abort", abort, { once: true });
     const stream = async function* (): AsyncGenerator<ServerEvent> {
@@ -215,6 +236,12 @@ export const createStreams = (db: Database, jamId: string) => {
         if (controller.signal.aborted) {
           return;
         }
+        const { event, initial } = await connect(controller.signal, (seq) => {
+          subscriber.admittedAt = seq;
+          // Order by completed admission, not by reservation.
+          subscribers.delete(subscriber);
+          subscribers.add(subscriber);
+        });
         yield {
           type: "snapshot",
           leaseId: id,
@@ -244,6 +271,8 @@ export const createStreams = (db: Database, jamId: string) => {
   return {
     open,
     publish,
+    publishPresence,
+    view: (userId: string) => view(db, jamId, userId),
     authorize,
     closeAll: () => {
       for (const subscriber of subscribers) {

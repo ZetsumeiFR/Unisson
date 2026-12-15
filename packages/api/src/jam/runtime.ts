@@ -61,21 +61,8 @@ export const createJamRuntime = <Handle>({
   const sessionTurn = createExecutor();
   const now = () => Math.floor(clock.now());
 
-  const apply = async (
-    room: Room,
-    turn: Turn,
-    mode: "normal" | "boot" | "stored" = "normal",
-    opening?: string
-  ) => {
-    const before = room.state;
-    const { state, effects, events } = turn;
+  const install = (room: Room, { state, effects }: Turn): void => {
     const { jamId } = state;
-    if (
-      mode === "boot" ||
-      (mode !== "stored" && effects.some((effect) => effect.type === "persist"))
-    ) {
-      await persistRoom(db, before, state);
-    }
     room.state = state;
     for (const effect of effects) {
       if (effect.type === "persist") {
@@ -103,6 +90,33 @@ export const createJamRuntime = <Handle>({
         room.cancel = () => scheduler.clearTimeout(timer);
       }
     }
+  };
+
+  const applyPresence = (room: Room, turn: Turn) => {
+    install(room, turn);
+    for (const event of turn.events) {
+      if (event.type === "commit") {
+        room.streams.publishPresence(event);
+      }
+    }
+    onPlayback(turn.state);
+  };
+
+  const apply = async (
+    room: Room,
+    turn: Turn,
+    mode: "normal" | "boot" | "stored" = "normal"
+  ) => {
+    const before = room.state;
+    const { state, effects, events } = turn;
+    const { jamId } = state;
+    if (
+      mode === "boot" ||
+      (mode === "normal" && effects.some((effect) => effect.type === "persist"))
+    ) {
+      await persistRoom(db, before, state);
+    }
+    install(room, turn);
     if (mode !== "stored" && before.queue.version !== state.queue.version) {
       onAdvance(jamId);
     }
@@ -114,7 +128,7 @@ export const createJamRuntime = <Handle>({
     await events.reduce(async (previous, event) => {
       await previous;
       if (event.type === "commit" && event.seq > before.seq) {
-        await room.streams.publish(event, opening);
+        await room.streams.publish(event);
       }
     }, Promise.resolve());
   };
@@ -170,8 +184,13 @@ export const createJamRuntime = <Handle>({
       }
     });
 
-  const memberRoom = async (jamId: string, userId: string) => {
+  const memberRoom = async (
+    jamId: string,
+    userId: string,
+    signal?: AbortSignal
+  ) => {
     const { member, status } = await getJam(db, userId, jamId);
+    signal?.throwIfAborted();
     if (status !== "active") {
       throw new ORPCError("FORBIDDEN");
     }
@@ -248,6 +267,82 @@ export const createJamRuntime = <Handle>({
       return result;
     });
 
+  const connect = (
+    room: Room,
+    memberId: string,
+    userId: string,
+    signal: AbortSignal,
+    admit: (seq: number) => void
+  ) =>
+    run(room.state.jamId, async () => {
+      signal.throwIfAborted();
+      const at = now();
+      await apply(room, fastForward(room.state, at));
+      const before = room.state;
+      const member = before.members.find((m) => m.id === memberId);
+      if (!member || rooms.get(before.jamId) !== room) {
+        throw new ORPCError("FORBIDDEN");
+      }
+      const initial = await room.streams.view(userId);
+      signal.throwIfAborted();
+      const turn = reduce(
+        before,
+        {
+          op: "presence",
+          memberId,
+          openStreams: member.openStreams + 1,
+        },
+        at
+      );
+      const event = turn.events.at(-1);
+      if (event?.type !== "commit") {
+        throw new Error("Missing membership event");
+      }
+      // Stream counts are memory-only. Only a host election needs a write.
+      if (turn.state.hostMemberId !== before.hostMemberId) {
+        await persistRoom(db, before, turn.state, signal);
+        // Cancellation may also arrive while PostgreSQL acknowledges COMMIT.
+        if (signal.aborted) {
+          await persistRoom(db, turn.state, before);
+          signal.throwIfAborted();
+        }
+      }
+      // No await between the last cancellation check, registration and fan-out.
+      admit(event.seq);
+      applyPresence(room, turn);
+      return { event, initial };
+    });
+
+  const disconnect = (
+    room: Room,
+    memberId: string,
+    release: () => boolean,
+    at = now()
+  ) =>
+    run(room.state.jamId, async () => {
+      const { jamId } = room.state;
+      if (rooms.get(jamId) !== room) {
+        release();
+        return;
+      }
+      await apply(room, fastForward(room.state, at));
+      const current = room.state.members.find((m) => m.id === memberId);
+      if (release() && current) {
+        applyPresence(
+          room,
+          reduce(
+            room.state,
+            {
+              op: "presence",
+              memberId,
+              openStreams: current.openStreams - 1,
+            },
+            at
+          )
+        );
+      }
+    });
+
   const subscribe = (
     jamId: string,
     userId: string,
@@ -256,51 +351,15 @@ export const createJamRuntime = <Handle>({
   ) =>
     run(jamId, async () => {
       signal?.throwIfAborted();
-      const { room, member } = await memberRoom(jamId, userId);
-      const memberId = member.id;
-      const turn = reduce(
-        room.state,
-        { op: "presence", memberId, openStreams: member.openStreams + 1 },
-        now()
+      const { room, member } = await memberRoom(jamId, userId, signal);
+      return room.streams.open(
+        member.id,
+        userId,
+        sessionId,
+        signal,
+        (pending, admit) => connect(room, member.id, userId, pending, admit),
+        (release) => disconnect(room, member.id, release)
       );
-      const event = turn.events.at(-1);
-      if (event?.type !== "commit") {
-        throw new Error("Missing membership event");
-      }
-      const disconnect = () =>
-        run(jamId, async () => {
-          const current = room.state.members.find((m) => m.id === memberId);
-          if (current && rooms.get(jamId) === room) {
-            await apply(
-              room,
-              reduce(
-                room.state,
-                {
-                  op: "presence",
-                  memberId,
-                  openStreams: current.openStreams - 1,
-                },
-                now()
-              )
-            );
-          }
-        });
-      await apply(room, turn, "normal", memberId);
-      try {
-        return await room.streams.open(
-          event,
-          memberId,
-          userId,
-          sessionId,
-          signal,
-          disconnect
-        );
-      } catch (error) {
-        disconnect().catch((reason) =>
-          console.error("Stream disconnect failed", reason)
-        );
-        throw error;
-      }
     });
 
   const revokeSession = async (sessionId: string) => {
