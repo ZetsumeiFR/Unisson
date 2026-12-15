@@ -28,7 +28,7 @@ const getSpotifyAccessToken = createSpotifyTokenReader(
   ENV.SPOTIFY_ENABLED
 );
 
-export const createServices = (headers: Headers): Services => ({
+export const services: Services = {
   env: {
     spotifyEnabled: ENV.SPOTIFY_ENABLED,
     appleEnabled: ENV.APPLE_MUSIC_ENABLED,
@@ -36,5 +36,5 @@ export const createServices = (headers: Headers): Services => ({
     spotifyApiBaseUrl: ENV.SPOTIFY_API_BASE_URL,
   },
   getSpotifyAccessToken,
-  unlinkSpotify: (userId) => unlinkSpotify(db, auth, headers, userId),
-});
+  unlinkSpotify: (userId) => unlinkSpotify(db, userId),
+};

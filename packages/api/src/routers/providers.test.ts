@@ -7,8 +7,9 @@ import {
   test,
 } from "bun:test";
 import { createRouterClient } from "@orpc/server";
+import { RPCHandler } from "@orpc/server/fetch";
 import { createAuth } from "@unisson/auth";
-import { account } from "@unisson/db/schema/auth";
+import { account, session as sessionTable } from "@unisson/db/schema/auth";
 import { providerLink } from "@unisson/db/schema/unisson";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -44,7 +45,9 @@ beforeAll(async () => {
   );
 });
 
-const mockFetch = (respond: (request: Request) => Response) => {
+const mockFetch = (
+  respond: (request: Request) => Response | Promise<Response>
+) => {
   const calls: Request[] = [];
   globalThis.fetch = Object.assign(
     (input: string | Request | URL, init?: RequestInit) => {
@@ -101,30 +104,46 @@ const signUp = async () => {
   return { headers, userId: session.user.id };
 };
 
-const client = (
-  spotifyEnabled: boolean,
-  userId?: string,
-  headers = new Headers()
-) =>
+const services = (spotifyEnabled: boolean) => ({
+  env: {
+    spotifyEnabled,
+    appleEnabled: !spotifyEnabled,
+    youtubeEnabled: true,
+    spotifyApiBaseUrl: api,
+  },
+  getSpotifyAccessToken: createSpotifyTokenReader(db, auth, spotifyEnabled),
+  unlinkSpotify: (id: string) => unlinkSpotify(db, id),
+});
+
+const client = (spotifyEnabled: boolean, userId?: string) =>
   createRouterClient(appRouter, {
     context: {
       ...testContext({ db, userId }),
-      services: {
-        env: {
-          spotifyEnabled,
-          appleEnabled: !spotifyEnabled,
-          youtubeEnabled: true,
-          spotifyApiBaseUrl: api,
-        },
-        getSpotifyAccessToken: createSpotifyTokenReader(
-          db,
-          auth,
-          spotifyEnabled
-        ),
-        unlinkSpotify: (id: string) => unlinkSpotify(db, auth, headers, id),
-      },
+      services: services(spotifyEnabled),
     },
   });
+
+const handler = new RPCHandler(appRouter);
+
+const post = async (headers: Headers, action: "verifySpotify" | "unlink") => {
+  const session = await auth.api.getSession({ headers });
+  const request = new Request(`${origin}/rpc/providers/${action}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      json: action === "unlink" ? { provider: "spotify" } : null,
+    }),
+  });
+  request.headers.set("Content-Type", "application/json");
+  const result = await handler.handle(request, {
+    prefix: "/rpc",
+    context: { db, session, services: services(true) },
+  });
+  if (!result.matched) {
+    throw new Error(`Missing RPC route: ${action}`);
+  }
+  return result.response;
+};
 
 const insertAccount = async (userId: string) => {
   await db.insert(account).values({
@@ -160,10 +179,10 @@ test("public flags and authenticated provider procedures", async () => {
 });
 
 test("disabled Spotify never makes a request even with an existing account", async () => {
-  const { userId, headers } = await signUp();
+  const { userId } = await signUp();
   await insertAccount(userId);
   const calls = mockFetch(() => Response.json(profile));
-  const rpc = client(false, userId, headers);
+  const rpc = client(false, userId);
   expect((await rpc.providers.status()).spotify.enabled).toBe(false);
   await expect(rpc.providers.verifySpotify()).rejects.toMatchObject({
     code: "FORBIDDEN",
@@ -174,8 +193,8 @@ test("disabled Spotify never makes a request even with an existing account", asy
 });
 
 test("missing link and unknown provider are not successes", async () => {
-  const { userId, headers } = await signUp();
-  const rpc = client(true, userId, headers);
+  const { userId } = await signUp();
+  const rpc = client(true, userId);
   await expect(rpc.providers.verifySpotify()).rejects.toMatchObject({
     code: "FORBIDDEN",
     data: { code: "SPOTIFY_TOKEN_INVALID" },
@@ -186,7 +205,7 @@ test("missing link and unknown provider are not successes", async () => {
 });
 
 test("real account lookup, shared token request, verification, status and unlink", async () => {
-  const { userId, headers } = await signUp();
+  const { userId } = await signUp();
   await insertAccount(userId);
   const token = await auth.api.getAccessToken({
     body: { accountId: "local-id", userId },
@@ -198,7 +217,7 @@ test("real account lookup, shared token request, verification, status and unlink
   expect(await first).toBe("inserted-token");
   expect(await read("unrelated-user")).toBeNull();
   const calls = mockFetch(() => Response.json(profile));
-  const rpc = client(true, userId, headers);
+  const rpc = client(true, userId);
   await rpc.providers.verifySpotify();
   await rpc.providers.verifySpotify();
   expect(calls[0]?.url).toBe(`${api}/v1/me`);
@@ -227,9 +246,9 @@ test.each([
   [401, "SPOTIFY_TOKEN_INVALID"],
   [403, "SPOTIFY_NOT_ALLOWLISTED"],
 ] as const)("%i stores %s and removes only Spotify", async (status, code) => {
-  const { userId, headers } = await signUp();
+  const { userId } = await signUp();
   await insertAccount(userId);
-  const rpc = client(true, userId, headers);
+  const rpc = client(true, userId);
   mockFetch(() => Response.json(profile));
   await rpc.providers.verifySpotify();
   mockFetch(() => new Response(null, { status }));
@@ -251,18 +270,100 @@ test.each([
   ]);
 });
 
-test.each([503, 200])(
-  "invalid profile (%i) cannot falsely verify or unlink",
+test.each([401, 403, "unlink"] as const)(
+  "48-hour session: %s removes only playback credentials",
+  async (scenario) => {
+    const { userId, headers } = await signUp();
+    await insertAccount(userId);
+    mockFetch(() => Response.json(profile));
+    expect((await post(headers, "verifySpotify")).status).toBe(200);
+    const createdAt = new Date(Date.now() - 48 * 3_600_000);
+    await db
+      .update(sessionTable)
+      .set({ createdAt })
+      .where(eq(sessionTable.userId, userId));
+    const session = await auth.api.getSession({ headers });
+    expect(session?.session.createdAt).toEqual(createdAt);
+    if (scenario === "unlink") {
+      const response = await post(headers, "unlink");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ json: { linked: false } });
+      expect(await db.select().from(providerLink)).toHaveLength(0);
+    } else {
+      const code =
+        scenario === 401 ? "SPOTIFY_TOKEN_INVALID" : "SPOTIFY_NOT_ALLOWLISTED";
+      mockFetch(() => new Response(null, { status: scenario }));
+      const response = await post(headers, "verifySpotify");
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        json: {
+          code: "FORBIDDEN",
+          message: providerMessages[code],
+          data: { code },
+        },
+      });
+      expect(await db.select().from(providerLink)).toMatchObject([
+        { status: "error", errorCode: code },
+      ]);
+    }
+    expect(await db.select().from(account)).toMatchObject([
+      { providerId: "credential", userId },
+    ]);
+  }
+);
+
+test.each([503, 200, "network"] as const)(
+  "invalid profile (%s) cannot falsely verify or unlink",
   async (status) => {
     const { userId, headers } = await signUp();
     await insertAccount(userId);
-    const rpc = client(true, userId, headers);
-    mockFetch(() => Response.json({ success: true }, { status }));
-    await expect(rpc.providers.verifySpotify()).rejects.toThrow();
+    const rpc = client(true, userId);
+    mockFetch(() =>
+      status === "network"
+        ? Promise.reject(new TypeError("offline"))
+        : Response.json({ success: true }, { status })
+    );
+    await expect(rpc.providers.verifySpotify()).rejects.toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+      data: { code: "SPOTIFY_UNAVAILABLE" },
+    });
+    const response = await post(headers, "verifySpotify");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      json: {
+        code: "SERVICE_UNAVAILABLE",
+        message: "Spotify est momentanément indisponible, réessaie plus tard.",
+        data: { code: "SPOTIFY_UNAVAILABLE" },
+      },
+    });
     expect(await spotifyRows()).toHaveLength(1);
     expect((await rpc.providers.status()).spotify.status).toBeNull();
   }
 );
+
+test("429 exposes Retry-After in milliseconds and preserves the verified link", async () => {
+  const { userId, headers } = await signUp();
+  await insertAccount(userId);
+  mockFetch(() => Response.json(profile));
+  expect((await post(headers, "verifySpotify")).status).toBe(200);
+  mockFetch(
+    () => new Response(null, { status: 429, headers: { "Retry-After": "17" } })
+  );
+  const response = await post(headers, "verifySpotify");
+  expect(response.status).toBe(429);
+  expect(await response.json()).toMatchObject({
+    json: {
+      code: "TOO_MANY_REQUESTS",
+      message:
+        "Spotify limite temporairement les requêtes, réessaie dans quelques instants.",
+      data: { code: "SPOTIFY_RATE_LIMITED", retryAfterMs: 17_000 },
+    },
+  });
+  expect(await spotifyRows()).toHaveLength(1);
+  expect((await client(true, userId).providers.status()).spotify.status).toBe(
+    "linked"
+  );
+});
 
 test("three transient refresh failures share one retry sequence per user", async () => {
   const { userId } = await signUp();
