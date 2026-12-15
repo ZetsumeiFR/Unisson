@@ -56,11 +56,37 @@ const video = z
   });
 const videos = z.object({ items: z.array(video) });
 
+const denial = z.object({
+  error: z.object({ errors: z.array(z.object({ reason: z.string() })) }),
+});
+
+type Endpoint = "search" | "videos";
+
+export class YouTubeDenied extends Error {
+  readonly endpoint: Endpoint;
+  readonly reasons: string[];
+  readonly status: 403 | 429;
+  constructor(endpoint: Endpoint, status: 403 | 429, body: unknown) {
+    super(`YouTube catalogue HTTP ${status}`);
+    this.endpoint = endpoint;
+    this.status = status;
+    const parsed = denial.safeParse(body);
+    this.reasons = parsed.data?.error.errors.map(({ reason }) => reason) ?? [];
+  }
+}
+
 export const createYouTubeCatalog = (key: string) => {
-  const get = async (path: string, params: Record<string, string>) => {
+  const get = async (path: Endpoint, params: Record<string, string>) => {
     const url = new URL(`https://youtube.googleapis.com/youtube/v3/${path}`);
     url.search = new URLSearchParams({ ...params, key }).toString();
     const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (response.status === 403 || response.status === 429) {
+      throw new YouTubeDenied(
+        path,
+        response.status,
+        await response.json().catch(() => null)
+      );
+    }
     if (!response.ok) {
       throw new Error(`YouTube catalogue HTTP ${response.status}`);
     }

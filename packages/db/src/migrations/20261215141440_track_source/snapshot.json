@@ -1,0 +1,443 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "ce5120f9-4ab8-475a-989c-ac36f08d6ef2",
+  "prevIds": ["6f3c452a-b30b-4700-8468-aad65b26f865"],
+  "footprints": [
+    {
+      "statementType": "create_enum",
+      "statementTarget": ["enum", "public", "source_evidence"],
+      "writes": [
+        "s|enum|public.source_evidence",
+        "n|enum|public.source_evidence",
+        "e|enum|public.source_evidence",
+        "n|type|public.source_evidence"
+      ],
+      "reads": ["n|sch|public"]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": ["table", "public", "track_source"],
+      "writes": [
+        "s|tbl|public.track_source",
+        "n|tbl|public.track_source",
+        "e|tbl|public.track_source",
+        "n|rel|public.track_source",
+        "n|type|public.track_source",
+        "n|rel|public.track_source_pkey",
+        "n|rel|public.track_source_catalog_key",
+        "n|rel|public.track_source_recording_key"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.provider",
+        "n|enum|public.source_evidence"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": ["column", "public", "queue_item", "track_source_id"],
+      "writes": [
+        "s|col|public.queue_item.track_source_id",
+        "n|col|public.queue_item.track_source_id",
+        "e|col|public.queue_item.track_source_id"
+      ],
+      "reads": ["n|tbl|public.queue_item", "n|sch|public"]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": ["index", "public", "track", "track_isrc_idx"],
+      "writes": [
+        "s|idx|public.track_isrc_idx",
+        "n|idx|public.track_isrc_idx",
+        "e|idx|public.track_isrc_idx",
+        "n|rel|public.track_isrc_idx"
+      ],
+      "reads": [
+        "n|tbl|public.track",
+        "n|sch|public",
+        "n|col|public.track.isrc"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "e35f5312fa7e3beb"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "queue_item",
+        "queue_item_track_source_idx"
+      ],
+      "writes": [
+        "s|idx|public.queue_item_track_source_idx",
+        "n|idx|public.queue_item_track_source_idx",
+        "e|idx|public.queue_item_track_source_idx",
+        "n|rel|public.queue_item_track_source_idx"
+      ],
+      "reads": [
+        "n|tbl|public.queue_item",
+        "n|sch|public",
+        "n|col|public.queue_item.track_id",
+        "n|col|public.queue_item.track_source_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": ["table", "public", "queue_item"],
+      "writes": [
+        "s|fk|public.queue_item.queue_item_track_source_fkey",
+        "n|fk|public.queue_item.queue_item_track_source_fkey",
+        "e|fk|public.queue_item.queue_item_track_source_fkey",
+        "n|con|public.queue_item.queue_item_track_source_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.queue_item",
+        "n|sch|public",
+        "n|tbl|public.track_source",
+        "n|sch|public",
+        "n|col|public.queue_item.track_id",
+        "n|col|public.queue_item.track_source_id",
+        "n|col|public.track_source.track_id",
+        "n|col|public.track_source.id",
+        "e|uniqueness|public.track_source.id.track_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": ["table", "public", "track_source"],
+      "writes": [
+        "s|fk|public.track_source.track_source_track_id_track_id_fkey",
+        "n|fk|public.track_source.track_source_track_id_track_id_fkey",
+        "e|fk|public.track_source.track_source_track_id_track_id_fkey",
+        "n|con|public.track_source.track_source_track_id_track_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.track_source",
+        "n|sch|public",
+        "n|tbl|public.track",
+        "n|sch|public",
+        "n|col|public.track_source.track_id",
+        "n|col|public.track.id",
+        "e|uniqueness|public.track.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "track_source",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "source_evidence",
+        "values": ["inferred", "exact", "declared"],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "queue_item",
+        "name": "track_source_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "track_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "provider",
+        "type": "provider",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "provider_track_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "storefront",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "evidence",
+        "type": "source_evidence",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "artist",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "album",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "artwork_url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "duration_ms",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "queue_item",
+        "name": "queue_item_track_source_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "track_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "track_source_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "queue_item",
+        "name": "queue_item_track_source_fkey",
+        "nameExplicit": true,
+        "columns": ["track_id", "track_source_id"],
+        "schemaTo": "public",
+        "tableTo": "track_source",
+        "columnsTo": ["track_id", "id"],
+        "onUpdate": "CASCADE",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "track_source_track_id_track_id_fkey",
+        "nameExplicit": false,
+        "columns": ["track_id"],
+        "schemaTo": "public",
+        "tableTo": "track",
+        "columnsTo": ["id"],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "track_source_pkey",
+        "columns": ["id"],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "track_source_catalog_key",
+        "nameExplicit": true,
+        "columns": ["provider", "provider_track_id", "storefront"],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "track_source",
+        "name": "track_source_recording_key",
+        "nameExplicit": true,
+        "columns": ["track_id", "id"],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"track_isrc_idx\"]",
+      "set": {
+        "isUnique": true
+      }
+    }
+  ]
+}
