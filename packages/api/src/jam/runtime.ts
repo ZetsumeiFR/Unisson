@@ -22,6 +22,7 @@ import {
   endJam,
   getJam,
   joinJam,
+  latestYouTubeJam,
   regenerateInvite,
 } from "./jam-store";
 import { createPlaybackStreams } from "./playback-streams";
@@ -86,15 +87,31 @@ const requireAccess = (
 
 const authorizeEdit = async (
   tx: Tx,
-  access: MutationAccess,
+  access: MutationAccess | null,
   before: RoomState,
   projected: RoomState
 ) => {
+  if (!access) {
+    return;
+  }
   const detail = await getJam(tx, access.userId, before.jamId);
   if (detail.hostMemberId !== before.hostMemberId) {
     throw new ORPCError("CONFLICT");
   }
   return requireAccess(detail.member.id, access.hostOnly, projected);
+};
+
+const youtubeMembershipChanged = (
+  members: RoomState["members"],
+  joining?: string,
+  editor?: RoomState["members"][number]
+) => {
+  const memberId = joining ?? editor?.id;
+  const member = members.find((m) => m.id === memberId);
+  return (
+    (editor?.provider === "youtube_music") !==
+    (member?.provider === "youtube_music")
+  );
 };
 
 export const createJamRuntime = <Handle>({
@@ -185,7 +202,7 @@ export const createJamRuntime = <Handle>({
       await persistRoom(db, before, state);
     }
     if (leavingUserId) {
-      playback.changed(leavingUserId);
+      playback.removed(jamId, leavingUserId);
     }
     install(room, turn);
     if (
@@ -246,7 +263,7 @@ export const createJamRuntime = <Handle>({
       rooms.set(id, room);
       install(room, fastForward(state, at));
       if (state.members.some((m) => m.provider === "youtube_music")) {
-        playback.changed(userId);
+        playback.changed(userId, id);
       }
       onPlayback(state);
       return { id, name, inviteCode, hostMemberId };
@@ -285,10 +302,9 @@ export const createJamRuntime = <Handle>({
       const room = await roomFor(jamId, at);
       const before = room.state;
       const forward = fastForward(before, at);
+      const userId = arrival?.userId ?? access?.userId;
       const change = await db.transaction(async (tx) => {
-        const editor = access
-          ? await authorizeEdit(tx, access, before, forward.state)
-          : undefined;
+        const editor = await authorizeEdit(tx, access, before, forward.state);
         if (forward.state !== before) {
           await persistRoom(tx, before, forward.state);
         }
@@ -301,19 +317,19 @@ export const createJamRuntime = <Handle>({
         if (turn.state.hostMemberId !== fresh.hostMemberId) {
           await persistRoom(tx, fresh, turn.state);
         }
-        const memberId = joining ?? editor?.id;
-        const member = memberId && fresh.members.find((m) => m.id === memberId);
-        const changed =
-          member &&
-          (editor?.provider === "youtube_music") !==
-            (member.provider === "youtube_music");
-        return { turn, result, changed };
+        const changed = youtubeMembershipChanged(
+          fresh.members,
+          joining,
+          editor
+        );
+        const selected =
+          changed && userId ? await latestYouTubeJam(tx, userId) : undefined;
+        return { turn, result, selected };
       });
       rooms.set(jamId, room);
       const { turn, result } = change;
-      const userId = arrival?.userId ?? access?.userId;
-      if (userId && change.changed) {
-        playback.changed(userId);
+      if (userId && change.selected !== undefined) {
+        playback.changed(userId, change.selected);
       }
       // Before the first stream or transport turn, roster and queue changes
       // are part of the initial snapshot, not buffered history.
@@ -467,7 +483,7 @@ export const createJamRuntime = <Handle>({
     run(jamId, async () => {
       const { room } = await memberRoom(jamId, userId, { hostOnly: true });
       const result = await endJam(db, userId, jamId);
-      playback.ended(jamId);
+      playback.removed(jamId);
       room.cancel?.();
       rooms.delete(jamId);
       spotify?.end(jamId);
@@ -555,7 +571,8 @@ export const createJamRuntime = <Handle>({
     jamId: string,
     userId: string,
     sessionId: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    lostRooms?: Set<string>
   ) =>
     run(jamId, async () => {
       signal?.throwIfAborted();
@@ -566,7 +583,8 @@ export const createJamRuntime = <Handle>({
         sessionId,
         signal,
         (pending, admit) => connect(room, member.id, userId, pending, admit),
-        (release) => disconnect(room, member.id, release)
+        (release) => disconnect(room, member.id, release),
+        lostRooms
       );
     });
 

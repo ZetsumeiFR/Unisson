@@ -26,6 +26,7 @@ const idle = (serverNowMs: number): ServerEvent => ({
 interface Watch {
   close: () => void;
   jamId?: string | null;
+  lostRooms: Set<string>;
   selection: AbortController;
   sessionId: string;
   userId: string;
@@ -40,7 +41,8 @@ export const createPlaybackStreams = (
     jamId: string,
     userId: string,
     sessionId: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    lostRooms: Set<string>
   ) => Promise<AsyncIterable<ServerEvent>>
 ) => {
   const watches = new Set<Watch>();
@@ -61,7 +63,13 @@ export const createPlaybackStreams = (
       await wake.promise;
       return;
     }
-    const stream = await subscribe(jamId, userId, sessionId, signal);
+    const stream = await subscribe(
+      jamId,
+      userId,
+      sessionId,
+      signal,
+      watch.lostRooms
+    );
     for await (const event of stream) {
       if (signal.aborted) {
         break;
@@ -91,6 +99,9 @@ export const createPlaybackStreams = (
     const watch: Watch = {
       userId,
       sessionId,
+      // Switching can compete in a new room, but only an explicit
+      // subscription resets the history of rooms where this bridge lost.
+      lostRooms: new Set(),
       selection: new AbortController(),
       close: () => {
         signal?.removeEventListener("abort", watch.close);
@@ -111,16 +122,19 @@ export const createPlaybackStreams = (
   };
   return {
     open,
-    changed: (userId: string) => {
+    changed: (userId: string, selectedId: string | null = null) => {
       for (const watch of watches) {
-        if (watch.userId === userId) {
+        if (watch.userId === userId && watch.jamId !== selectedId) {
           watch.selection.abort();
         }
       }
     },
-    ended: (jamId: string) => {
+    removed: (jamId: string, userId?: string) => {
       for (const watch of watches) {
-        if (watch.jamId === jamId || watch.jamId === undefined) {
+        if (
+          (userId === undefined || watch.userId === userId) &&
+          (watch.jamId === jamId || watch.jamId === undefined)
+        ) {
           watch.selection.abort();
         }
       }

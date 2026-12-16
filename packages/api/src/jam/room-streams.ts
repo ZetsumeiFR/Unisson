@@ -10,6 +10,7 @@ interface Subscriber {
   close: () => Promise<void>;
   displaced: boolean;
   id: string;
+  lostRooms?: Set<string>;
   memberId: string;
   retire: () => boolean;
   sessionId: string;
@@ -52,23 +53,29 @@ export const view = async (db: Database, jamId: string, userId: string) => {
 const clientAdapter = (member: Member) =>
   member.provider === "apple_music" || member.provider === "youtube_music";
 
+const leaseLost = (jamId: string): ServerEvent => ({
+  type: "error",
+  jamId,
+  code: "LEASE_LOST",
+  message: "LEASE_LOST",
+});
+
 // Control state is independent of the bounded, sequenced commit FIFO.
 // Check at delivery time so buffered bindings cannot restart a displaced tab.
 const deliver = async function* (
   events: AsyncIterable<Commit>,
   subscriber: Subscriber,
-  signal: AbortSignal
+  signal: AbortSignal,
+  jamId: string
 ): AsyncGenerator<ServerEvent> {
-  let notified = false;
+  let notified = subscriber.displaced;
+  if (notified && !signal.aborted) {
+    yield leaseLost(jamId);
+  }
   for await (const event of events) {
     if (subscriber.displaced && !notified) {
       notified = true;
-      yield {
-        type: "error",
-        jamId: event.jamId,
-        code: "LEASE_LOST",
-        message: "LEASE_LOST",
-      };
+      yield leaseLost(jamId);
     }
     if (signal.aborted) {
       return;
@@ -96,6 +103,7 @@ export const createStreams = (db: Database, jamId: string) => {
   const displace = (subscriber: Subscriber) => {
     const { memberId, sessionId } = subscriber;
     subscriber.displaced = true;
+    subscriber.lostRooms?.add(jamId);
     const sessions = displacedSessions.get(memberId) ?? new Set<string>();
     sessions.add(sessionId);
     displacedSessions.set(memberId, sessions);
@@ -206,7 +214,8 @@ export const createStreams = (db: Database, jamId: string) => {
       event: Commit;
       initial: Awaited<ReturnType<typeof view>>;
     }>,
-    disconnect: (release: () => boolean) => Promise<void>
+    disconnect: (release: () => boolean) => Promise<void>,
+    lostRooms?: Set<string>
   ) => {
     signal?.throwIfAborted();
     const id = crypto.randomUUID();
@@ -220,6 +229,7 @@ export const createStreams = (db: Database, jamId: string) => {
     };
     const subscriber: Subscriber = {
       id,
+      lostRooms,
       displaced: false,
       userId,
       memberId,
@@ -255,6 +265,9 @@ export const createStreams = (db: Database, jamId: string) => {
         }
         const { event, initial } = await connect(controller.signal, (seq) => {
           subscriber.admittedAt = seq;
+          if (lostRooms?.has(jamId)) {
+            displace(subscriber);
+          }
           // Order by completed admission, not by reservation.
           subscribers.delete(subscriber);
           subscribers.add(subscriber);
@@ -273,7 +286,7 @@ export const createStreams = (db: Database, jamId: string) => {
           ...initial,
           binding: subscriber.displaced ? null : initial.binding,
         };
-        yield* deliver(events, subscriber, controller.signal);
+        yield* deliver(events, subscriber, controller.signal, jamId);
       } catch (error) {
         if (!controller.signal.aborted) {
           throw error;

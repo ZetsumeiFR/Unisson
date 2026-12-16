@@ -156,8 +156,8 @@ const currentMember = (userId: string) =>
     isNull(jamMember.leftAt)
   );
 
-export const latestYouTubeJam = async (db: Database, userId: string) => {
-  const [room] = await db
+export const youtubeJams = (db: Database | Tx, userId: string) =>
+  db
     .select({ id: jam.id })
     .from(jam)
     .innerJoin(jamMember, currentMember(userId))
@@ -165,8 +165,10 @@ export const latestYouTubeJam = async (db: Database, userId: string) => {
     .where(
       and(eq(jam.status, "active"), eq(jamMember.provider, "youtube_music"))
     )
-    .orderBy(desc(jamMember.joinedAt), desc(jamMember.id))
-    .limit(1);
+    .orderBy(desc(jamMember.joinedAt), desc(jamMember.id));
+
+export const latestYouTubeJam = async (db: Database | Tx, userId: string) => {
+  const [room] = await youtubeJams(db, userId).limit(1);
   return room?.id ?? null;
 };
 

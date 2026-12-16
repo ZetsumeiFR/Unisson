@@ -6,6 +6,8 @@ import { z } from "zod";
 import type { Context } from "../context";
 import { getServices } from "../context";
 import { protectedProcedure } from "../index";
+import { youtubeJams } from "../jam/jam-store";
+import type { createMatching } from "../jam/queue-store";
 import { createAppleDeveloperToken } from "../providers/apple-token";
 import { providerMessages } from "../providers/messages";
 import {
@@ -46,7 +48,9 @@ const unlink = async (
   return { linked: false };
 };
 
-export const providersRouter = {
+export const createProvidersRouter = (
+  schedule: ReturnType<typeof createMatching>["schedule"]
+) => ({
   youtube: {
     markLinked: protectedProcedure
       .input(z.strictObject({ deviceName: z.string().trim().min(1).max(128) }))
@@ -72,7 +76,11 @@ export const providersRouter = {
             target: [providerLink.userId, providerLink.provider],
             set: values,
           });
-        context.runtime.youtubeChanged(userId);
+        const rooms = await youtubeJams(context.db, userId);
+        for (const room of rooms) {
+          schedule(context.db, room.id);
+        }
+        context.runtime.youtubeChanged(userId, rooms[0]?.id ?? null);
         return { linked: true };
       }),
     unlink: protectedProcedure.handler(({ context }) =>
@@ -189,4 +197,4 @@ export const providersRouter = {
     .handler(({ context, input }) =>
       unlink(context, context.session.user.id, input.provider)
     ),
-};
+});

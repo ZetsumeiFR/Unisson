@@ -8,7 +8,7 @@ import { configRouter } from "./config";
 import { devicesRouter } from "./devices";
 import { clockRouter, jamRouter } from "./jam";
 import { meRouter } from "./me";
-import { providersRouter } from "./providers";
+import { createProvidersRouter } from "./providers";
 import { createQueueRouter } from "./queue";
 
 export const createAppRouter = (resolver = createResolver()) => {
@@ -36,7 +36,7 @@ export const createAppRouter = (resolver = createResolver()) => {
         return result;
       }),
     },
-    providers: providersRouter,
+    providers: createProvidersRouter(schedule),
     queue: createQueueRouter(resolver, schedule),
     healthCheck: publicProcedure.handler(() => "OK"),
     privateData: protectedProcedure.handler(({ context }) => ({
