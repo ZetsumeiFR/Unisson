@@ -1,16 +1,29 @@
 import { ORPCError } from "@orpc/server";
 import type { Database } from "@unisson/db";
 import type { RoomState } from "@unisson/sync/authority";
-import { commit, fastForward, reduce } from "@unisson/sync/authority";
+import {
+  commit,
+  fastForward,
+  reduce,
+  startEpoch,
+} from "@unisson/sync/authority";
+import { electHost } from "@unisson/sync/election";
 import { projectFollow } from "@unisson/sync/follower";
 import type {
   Member,
   SyncReport,
   TransportCommand,
 } from "@unisson/sync/protocol";
-import { endJam, getJam, leaveJam, regenerateInvite } from "./jam-store";
-import { loadRoom, persistRoom, playingRooms } from "./room-store";
+import {
+  createJam,
+  endJam,
+  getJam,
+  joinJam,
+  regenerateInvite,
+} from "./jam-store";
+import { activeRooms, loadRoom, persistRoom } from "./room-store";
 import { createStreams } from "./room-streams";
+import type { Tx } from "./track-identity";
 
 type Turn = ReturnType<typeof reduce>;
 interface Options<Handle> {
@@ -47,6 +60,36 @@ interface Room {
   state: RoomState;
   streams: ReturnType<typeof createStreams>;
 }
+
+export interface MutationAccess {
+  hostOnly: boolean;
+  userId: string;
+}
+
+const requireAccess = (
+  memberId: string,
+  hostOnly: boolean,
+  state: RoomState
+) => {
+  const member = state.members.find((m) => m.id === memberId);
+  if (!member || (hostOnly && memberId !== state.hostMemberId)) {
+    throw new ORPCError("FORBIDDEN");
+  }
+  return member;
+};
+
+const authorizeEdit = async (
+  tx: Tx,
+  access: MutationAccess,
+  before: RoomState,
+  projected: RoomState
+) => {
+  const detail = await getJam(tx, access.userId, before.jamId);
+  if (detail.hostMemberId !== before.hostMemberId) {
+    throw new ORPCError("CONFLICT");
+  }
+  requireAccess(detail.member.id, access.hostOnly, projected);
+};
 
 export const createJamRuntime = <Handle>({
   db,
@@ -138,58 +181,145 @@ export const createJamRuntime = <Handle>({
     if (state.seq !== before.seq || mode === "boot") {
       onPlayback(state);
     }
-    // Replayed receipts are replies, never new broadcasts. A due deadline
-    // followed by a command must still reach each stream in sequence.
-    await events.reduce(async (previous, event) => {
-      await previous;
-      if (event.type === "commit" && event.seq > before.seq) {
-        await room.streams.publish(event);
-      }
-    }, Promise.resolve());
+    // Only the persisted state can be broadcast, never a replayed receipt
+    // or an intermediate state of a multi-boundary transition.
+    const event = events.find(
+      (e) => e.type === "commit" && e.seq === state.seq
+    );
+    if (event?.type === "commit" && state.seq > before.seq) {
+      await room.streams.publish(event);
+    }
   };
 
-  const ready = async (jamId: string) => {
-    const existing = rooms.get(jamId);
-    if (existing) {
-      await apply(existing, fastForward(existing.state, now()));
-      return existing;
-    }
-    const state = await loadRoom(db, jamId, now());
-    const room: Room = { state, streams: createStreams(db, jamId) };
-    await apply(room, fastForward(state, now()), "boot");
-    rooms.set(jamId, room);
-    return room;
+  const roomFor = async (jamId: string, at: number): Promise<Room> =>
+    rooms.get(jamId) ?? {
+      state: await loadRoom(db, jamId, at),
+      streams: createStreams(db, jamId),
+    };
+
+  const create = (userId: string, name: string) => {
+    const id = crypto.randomUUID();
+    return run(id, async () => {
+      const at = now();
+      const { state, inviteCode, hostMemberId } = await db.transaction(
+        async (tx) => {
+          const created = await createJam(tx, id, userId, name);
+          const initial = await loadRoom(tx, id, at);
+          const elected = electHost(
+            { ...initial, arrivalId: created.creatorId },
+            at
+          );
+          if (!elected.hostMemberId) {
+            throw new Error("Missing creator election");
+          }
+          const electedState = {
+            ...initial,
+            members: elected.members,
+            hostMemberId: elected.hostMemberId,
+          };
+          await persistRoom(tx, initial, electedState);
+          return {
+            state: electedState,
+            inviteCode: created.inviteCode,
+            hostMemberId: elected.hostMemberId,
+          };
+        }
+      );
+      const room = { state, streams: createStreams(db, id) };
+      rooms.set(id, room);
+      install(room, fastForward(state, at));
+      onPlayback(state);
+      return { id, name, inviteCode, hostMemberId };
+    });
   };
 
   const rehydrate = async () => {
-    const active = await playingRooms(db);
-    await Promise.all(active.map(({ id }) => run(id, () => ready(id))));
+    const active = await activeRooms(db);
+    await Promise.all(
+      active.map(({ id }) =>
+        run(id, async () => {
+          const at = now();
+          const room = await roomFor(id, at);
+          if (rooms.has(id)) {
+            await apply(room, fastForward(room.state, at));
+            return;
+          }
+          const state = startEpoch(room.state, crypto.randomUUID());
+          await apply(room, fastForward(state, at), "boot");
+          rooms.set(id, room);
+        })
+      )
+    );
   };
 
-  // DB-backed permission checks must see the same election as transport.
-  const afterDeadlines = <T>(
+  // Hold the DB projection and the proposed election until the edit itself
+  // succeeds. A rejected edit rolls back even an overdue deadline.
+  const mutate = <T>(
     jamId: string,
-    work: (room: Room | undefined) => Promise<T>
+    write: (tx: Tx) => Promise<T>,
+    access: MutationAccess | null,
+    arrival?: (result: T) => string
   ) =>
     run(jamId, async () => {
-      const room = rooms.get(jamId);
-      if (room) {
-        await apply(room, fastForward(room.state, now()));
+      const at = now();
+      const room = await roomFor(jamId, at);
+      const before = room.state;
+      const forward = fastForward(before, at);
+      const change = await db.transaction(async (tx) => {
+        if (access) {
+          await authorizeEdit(tx, access, before, forward.state);
+        }
+        if (forward.state !== before) {
+          await persistRoom(tx, before, forward.state);
+        }
+        const result = await write(tx);
+        const fresh = await loadRoom(tx, jamId, at, forward.state);
+        const id = arrival?.(result);
+        const joining =
+          id && !before.members.some((m) => m.id === id) ? id : undefined;
+        const turn = commit(before, fresh, at, joining);
+        if (turn.state.hostMemberId !== fresh.hostMemberId) {
+          await persistRoom(tx, fresh, turn.state);
+        }
+        return { turn, result };
+      });
+      rooms.set(jamId, room);
+      const { turn, result } = change;
+      // Before the first stream or transport turn, roster and queue changes
+      // are part of the initial snapshot, not buffered history.
+      if (
+        before.seq === 0 &&
+        forward.state === before &&
+        before.hostMemberId === turn.state.hostMemberId
+      ) {
+        install(room, fastForward({ ...turn.state, seq: 0 }, at));
+      } else {
+        await apply(room, turn, "stored");
       }
-      return work(room);
+      if (forward.state.queue.version !== before.queue.version) {
+        onAdvance(jamId);
+      }
+      return { result, hostMemberId: turn.state.hostMemberId };
     });
 
-  // HTTP catalogue work stays outside the executor. Only admission and
-  // publication share the critical section with natural playback boundaries.
-  const mutate = <T>(jamId: string, write: () => Promise<T>) =>
-    afterDeadlines(jamId, async (room) => {
-      const result = await write();
-      if (room) {
-        const fresh = await loadRoom(db, jamId, now(), room.state);
-        await apply(room, commit(room.state, fresh, now()), "stored");
-      }
-      return result;
-    });
+  const join = async (
+    jamId: string,
+    userId: string,
+    code: string,
+    provider?: Parameters<typeof joinJam>[3]
+  ) => {
+    const { result, hostMemberId } = await mutate(
+      jamId,
+      (tx) => joinJam(tx, userId, code, provider),
+      null,
+      (m) => m.id
+    );
+    return {
+      ...result,
+      role:
+        result.id === hostMemberId ? ("host" as const) : ("member" as const),
+    };
+  };
 
   const onMatchesResolved = (jamId: string, trackId: string) =>
     run(jamId, async () => {
@@ -197,33 +327,56 @@ export const createJamRuntime = <Handle>({
       if (!room) {
         return;
       }
-      await apply(room, fastForward(room.state, now()));
-      const fresh = await loadRoom(db, jamId, now(), room.state);
+      const at = now();
+      await apply(room, fastForward(room.state, at));
+      const fresh = await loadRoom(db, jamId, at, room.state);
       if (
         [fresh.queue.current, ...fresh.queue.upcoming].some(
           (item) => item?.trackId === trackId
         )
       ) {
-        await apply(room, commit(room.state, fresh, now()), "stored");
+        await apply(room, commit(room.state, fresh, at), "stored");
       }
     });
 
   const memberRoom = async (
     jamId: string,
     userId: string,
-    signal?: AbortSignal
+    options: {
+      signal?: AbortSignal;
+      hostOnly?: boolean;
+      sessionId?: string;
+      leaseId?: string;
+      commandId?: string;
+    } = {}
   ) => {
-    const { member, status } = await getJam(db, userId, jamId);
-    signal?.throwIfAborted();
+    const at = now();
+    const { member, status, hostMemberId } = await getJam(db, userId, jamId);
+    options.signal?.throwIfAborted();
     if (status !== "active") {
+      throw new ORPCError("NOT_FOUND");
+    }
+    const room = await roomFor(jamId, at);
+    options.signal?.throwIfAborted();
+    if (options.sessionId) {
+      room.streams.authorize(member.id, options.sessionId, options.leaseId);
+    }
+    // Preview the turn with the durable incumbent, without installing an
+    // epoch, arming timers, writing receipts or publishing on denial.
+    const forward = fastForward({ ...room.state, hostMemberId }, at);
+    const current = requireAccess(
+      member.id,
+      options.hostOnly === true,
+      forward.state
+    );
+    const receipt =
+      options.commandId && room.state.receipts.get(options.commandId);
+    if (receipt && receipt.memberId !== current.id) {
       throw new ORPCError("FORBIDDEN");
     }
-    const room = await ready(jamId);
-    const current = room.state.members.find((m) => m.id === member.id);
-    if (!current) {
-      throw new ORPCError("FORBIDDEN");
-    }
-    return { room, member: current };
+    await apply(room, forward);
+    rooms.set(jamId, room);
+    return { room, member: current, at };
   };
 
   const command = (
@@ -232,17 +385,17 @@ export const createJamRuntime = <Handle>({
     input: TransportCommand
   ) =>
     run(input.jamId, async () => {
-      const { room, member } = await memberRoom(input.jamId, userId);
-      room.streams.authorize(member.id, sessionId, input.leaseId);
+      const { room, member, at } = await memberRoom(input.jamId, userId, {
+        hostOnly: true,
+        sessionId,
+        leaseId: input.leaseId,
+        commandId: input.commandId,
+      });
       const request =
         input.op === "seek"
           ? { ...input, positionMs: Math.floor(input.positionMs) }
           : input;
-      const turn = reduce(
-        room.state,
-        { ...request, memberId: member.id },
-        now()
-      );
+      const turn = reduce(room.state, { ...request, memberId: member.id }, at);
       await apply(room, turn);
       const reply = turn.events.at(-1);
       if (!reply) {
@@ -258,10 +411,7 @@ export const createJamRuntime = <Handle>({
 
   const leave = (jamId: string, userId: string) =>
     run(jamId, async () => {
-      if (!rooms.has(jamId)) {
-        return leaveJam(db, userId, jamId);
-      }
-      const { room, member } = await memberRoom(jamId, userId);
+      const { room, member, at } = await memberRoom(jamId, userId);
       await apply(
         room,
         reduce(
@@ -272,18 +422,19 @@ export const createJamRuntime = <Handle>({
             memberId: member.id,
             commandId: crypto.randomUUID(),
           },
-          now()
+          at
         )
       );
       return { hostMemberId: room.state.hostMemberId };
     });
 
   const end = (jamId: string, userId: string) =>
-    afterDeadlines(jamId, async (room) => {
+    run(jamId, async () => {
+      const { room } = await memberRoom(jamId, userId, { hostOnly: true });
       const result = await endJam(db, userId, jamId);
-      room?.cancel?.();
+      room.cancel?.();
       rooms.delete(jamId);
-      room?.streams.closeAll();
+      room.streams.closeAll();
       return result;
     });
 
@@ -371,7 +522,7 @@ export const createJamRuntime = <Handle>({
   ) =>
     run(jamId, async () => {
       signal?.throwIfAborted();
-      const { room, member } = await memberRoom(jamId, userId, signal);
+      const { room, member } = await memberRoom(jamId, userId, { signal });
       return room.streams.open(
         member.id,
         userId,
@@ -394,14 +545,10 @@ export const createJamRuntime = <Handle>({
     report?: { sessionId: string; input: SyncReport }
   ) =>
     run(jamId, async () => {
-      const { room, member } = await memberRoom(jamId, userId);
-      if (report) {
-        room.streams.authorize(
-          member.id,
-          report.sessionId,
-          report.input.leaseId
-        );
-      }
+      const { room, member, at } = await memberRoom(jamId, userId, {
+        sessionId: report?.sessionId,
+        leaseId: report?.input.leaseId,
+      });
       const decision = projectFollow(
         member.follow,
         report?.input ?? { rejoin: true }
@@ -417,7 +564,7 @@ export const createJamRuntime = <Handle>({
       const members = room.state.members.map((m) =>
         m === member ? updated : m
       );
-      await apply(room, commit(room.state, { ...room.state, members }, now()));
+      await apply(room, commit(room.state, { ...room.state, members }, at));
     });
 
   const observeSpotify = (
@@ -427,9 +574,12 @@ export const createJamRuntime = <Handle>({
     sync: Member["sync"]
   ) =>
     run(jamId, async () => {
-      const room = await ready(jamId);
+      const at = now();
+      const room = await roomFor(jamId, at);
       const member = room.state.members.find((m) => m.id === memberId);
       if (member?.provider === "spotify" && member.follow === "on") {
+        await apply(room, fastForward(room.state, at));
+        rooms.set(jamId, room);
         await apply(
           room,
           reduce(
@@ -441,7 +591,7 @@ export const createJamRuntime = <Handle>({
               serverObservedAtMs,
               sync,
             },
-            now()
+            at
           )
         );
       }
@@ -449,13 +599,33 @@ export const createJamRuntime = <Handle>({
 
   return {
     command,
+    create,
+    join,
     end,
     get: (jamId: string, userId: string) =>
-      afterDeadlines(jamId, () => getJam(db, userId, jamId)),
+      run(jamId, async () => {
+        const detail = await getJam(db, userId, jamId);
+        if (detail.status !== "active") {
+          return detail;
+        }
+        const at = now();
+        const room = await roomFor(jamId, at);
+        const forward = fastForward(room.state, at);
+        await apply(room, forward);
+        rooms.set(jamId, room);
+        return forward.events.length ? getJam(db, userId, jamId) : detail;
+      }),
     regenerateInvite: (jamId: string, userId: string) =>
-      afterDeadlines(jamId, () => regenerateInvite(db, userId, jamId)),
+      run(jamId, async () => {
+        await memberRoom(jamId, userId, { hostOnly: true });
+        return regenerateInvite(db, userId, jamId);
+      }),
     leave,
-    mutate,
+    mutate: async <T>(
+      jamId: string,
+      access: MutationAccess,
+      write: (tx: Tx) => Promise<T>
+    ) => (await mutate(jamId, write, access)).result,
     onMatchesResolved,
     rehydrate,
     now: () => clock.now(),

@@ -1,4 +1,5 @@
 // allow: SIZE_OK — single room state machine, including boot and delayed timer transitions.
+import { activeUntil, electHost } from "./election";
 import { projectFollow } from "./follower";
 import type { PlaybackState } from "./playback";
 import { pauseAt, resumeAt, seekTo } from "./playback";
@@ -6,7 +7,6 @@ import type { Member, ServerEvent, TransportCommand } from "./protocol";
 import type { Item, QueueState } from "./queue";
 import { add, advance, move, remove } from "./queue";
 
-const GRACE_MS = 120_000;
 const OBSERVATION_MS = 60_000;
 
 export interface RoomMember extends Omit<Member, "online" | "role"> {
@@ -73,15 +73,6 @@ interface Turn {
   readonly state: RoomState;
 }
 
-const activeUntil = (member: RoomMember) =>
-  member.openStreams > 0 ? Number.POSITIVE_INFINITY : member.activeUntilMs;
-
-const elect = (members: readonly RoomMember[]) =>
-  members
-    .filter((m) => m.openStreams > 0)
-    .sort((a, b) => a.joinOrdinal - b.joinOrdinal || (a.id < b.id ? -1 : 1))[0]
-    ?.id ?? null;
-
 const presence = (
   room: RoomState,
   change: PresenceChange,
@@ -114,11 +105,8 @@ const presence = (
     }
   }
   const updated = { ...member, openStreams, activeUntilMs, sync, follow };
-  const hostMemberId =
-    room.hostMemberId ?? (activeUntil(updated) > now ? updated.id : null);
   return {
     ...room,
-    hostMemberId,
     members: room.members.map((m) => (m === member ? updated : m)),
   };
 };
@@ -132,20 +120,11 @@ const leave = (room: RoomState, member: RoomMember, now: number): RoomState => {
       room.lastDepartureMs ?? Number.NEGATIVE_INFINITY,
       Math.min(now, activeUntil(member))
     ),
-    hostMemberId:
-      member.id === room.hostMemberId ? elect(members) : room.hostMemberId,
   };
 };
 
-const deadlines = (room: RoomState) => {
-  const host = room.members.find((m) => m.id === room.hostMemberId);
-  const transfer = host
-    ? activeUntil(host) + GRACE_MS
-    : Number.POSITIVE_INFINITY;
-  const lastActive = room.members.reduce(
-    (latest, m) => Math.max(latest, activeUntil(m)),
-    room.lastDepartureMs ?? Number.NEGATIVE_INFINITY
-  );
+const deadlines = (room: RoomState, now: number) => {
+  const { deadlineMs: transfer, freezeAtMs: freeze } = electHost(room, now);
   const { playback } = room;
   if (playback.status !== "playing") {
     return {
@@ -157,7 +136,6 @@ const deadlines = (room: RoomState) => {
   const end =
     playback.anchorServerTimeMs +
     (playback.canonicalDurationMs - playback.anchorPositionMs) / playback.rate;
-  const freeze = lastActive + GRACE_MS;
   return { at: Math.min(end, transfer, freeze), freeze, end };
 };
 
@@ -197,27 +175,26 @@ const drain = (room: RoomState, now: number) => {
   ) {
     state = { ...room, lastDepartureMs: room.playback.anchorServerTimeMs };
   }
-  let due = deadlines(state);
+  const { hostMemberId } = electHost(state, now);
+  if (hostMemberId !== state.hostMemberId) {
+    state = { ...state, hostMemberId };
+  }
+  let due = deadlines(state, now);
   while (due.at <= now) {
-    const { at, end, freeze } = due;
+    const { at, end } = due;
     if (at === end) {
       state = promote(state, at);
-    } else if (at === freeze) {
-      state = revise(
-        { ...state, hostMemberId: null },
-        pauseAt(state.playback, at)
-      );
     } else {
-      state = { ...state, hostMemberId: elect(state.members) };
+      state = revise(state, pauseAt(state.playback, at));
     }
-    due = deadlines(state);
+    due = deadlines(state, now);
   }
   return state;
 };
 
 const fence = (room: RoomState) => `${room.epoch}:${room.seq}`;
-const schedule = (room: RoomState): Effect => {
-  const { at: deadlineMs } = deadlines(room);
+const schedule = (room: RoomState, now: number): Effect => {
+  const { at: deadlineMs } = deadlines(room, now);
   return Number.isFinite(deadlineMs)
     ? { type: "armTimer", deadlineMs, fence: fence(room) }
     : { type: "cancelTimer" };
@@ -227,9 +204,16 @@ const schedule = (room: RoomState): Effect => {
 export const commit = (
   before: RoomState,
   after: RoomState,
-  serverNowMs: number
+  serverNowMs: number,
+  arrivalId?: string
 ): Turn => {
-  const state = { ...after, seq: before.seq + 1 };
+  const election = electHost({ ...after, arrivalId }, serverNowMs);
+  const state = {
+    ...after,
+    members: election.members,
+    hostMemberId: election.hostMemberId,
+    seq: before.seq + 1,
+  };
   const { jamId, epoch, seq, playback, hostMemberId, members } = state;
   const upsertMembers: Member[] = members.map(
     ({ joinOrdinal, openStreams, activeUntilMs, ...m }) => ({
@@ -256,7 +240,7 @@ export const commit = (
   return {
     state,
     events: [event],
-    effects: [{ type: "persist" }, schedule(state)],
+    effects: [{ type: "persist" }, schedule(state, serverNowMs)],
   };
 };
 
@@ -266,7 +250,7 @@ export const fastForward = (room: RoomState, now: number): Turn => {
   }
   const state = drain(room, now);
   return state === room
-    ? { state, events: [], effects: [schedule(state)] }
+    ? { state, events: [], effects: [schedule(state, now)] }
     : commit(room, state, now);
 };
 

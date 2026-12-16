@@ -222,7 +222,7 @@ const persist = async (
 };
 
 export const changeQueue = (
-  db: Database,
+  db: Database | Tx,
   jamId: string,
   userId: string,
   change: Change

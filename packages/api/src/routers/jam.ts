@@ -10,9 +10,7 @@ import { z } from "zod";
 
 import { protectedProcedure, publicProcedure } from "../index";
 import {
-  createJam,
   inviteJamId,
-  joinJam,
   listMine,
   previewInvite,
   setProvider,
@@ -78,7 +76,7 @@ export const jamRouter = {
   create: protectedProcedure
     .input(z.object({ name: z.string().trim().min(1).max(60) }))
     .handler(({ context, input }) =>
-      createJam(context.db, context.session.user.id, input.name)
+      context.runtime.create(context.session.user.id, input.name)
     ),
 
   listMine: protectedProcedure.handler(({ context }) =>
@@ -101,21 +99,22 @@ export const jamRouter = {
     .input(byCode.extend({ provider: providerName.optional() }))
     .handler(async ({ context, input }) => {
       const id = await inviteJamId(context.db, inviteCode(input.code));
-      return context.runtime.mutate(id, () =>
-        joinJam(context.db, context.session.user.id, input.code, input.provider)
+      return context.runtime.join(
+        id,
+        context.session.user.id,
+        input.code,
+        input.provider
       );
     }),
 
   setProvider: protectedProcedure
     .input(byId.extend({ provider: providerName.nullable() }))
     .handler(({ context, input }) =>
-      context.runtime.mutate(input.jamId, () =>
-        setProvider(
-          context.db,
-          context.session.user.id,
-          input.jamId,
-          input.provider
-        )
+      context.runtime.mutate(
+        input.jamId,
+        { userId: context.session.user.id, hostOnly: false },
+        (tx) =>
+          setProvider(tx, context.session.user.id, input.jamId, input.provider)
       )
     ),
 

@@ -9,7 +9,7 @@ import {
 } from "@unisson/db/schema/unisson";
 import type { RoomMember, RoomState } from "@unisson/sync/authority";
 import type { PlaybackState } from "@unisson/sync/playback";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { active, present, queued } from "./match-needs";
 import { occurrence } from "./queue-store";
 import type { Tx } from "./track-identity";
@@ -37,15 +37,15 @@ const playbackState = (
   };
 };
 
-export const playingRooms = (db: Database) =>
+export const activeRooms = (db: Database) =>
   db
     .select({ id: jam.id })
     .from(jam)
     .innerJoin(jamPlayback, eq(jamPlayback.jamId, jam.id))
-    .where(and(eq(jam.status, "active"), eq(jamPlayback.status, "playing")));
+    .where(eq(jam.status, "active"));
 
 export const loadRoom = async (
-  db: Database,
+  db: Database | Tx,
   jamId: string,
   now: number,
   previous?: RoomState
@@ -88,12 +88,10 @@ export const loadRoom = async (
       ...person,
       sync: person.follow === "diverged" ? "diverged" : "inactive",
       syncReason: null,
-      // A host assigned by the vacant-room join transaction starts its
-      // grace at succession. Ordinary roster changes confer no activity.
-      activeUntilMs:
-        !previous || (!prior && person.id === room.hostMemberId)
-          ? now
-          : Math.min(prior?.activeUntilMs ?? Number.NEGATIVE_INFINITY, now),
+      // Only a boot initializes activity. A roster edit is not presence.
+      activeUntilMs: previous
+        ? Math.min(prior?.activeUntilMs ?? Number.NEGATIVE_INFINITY, now)
+        : now,
       openStreams: prior?.openStreams ?? 0,
     };
   });
@@ -102,7 +100,7 @@ export const loadRoom = async (
     jamId,
     members,
     hostMemberId: room.hostMemberId,
-    epoch: previous?.epoch ?? crypto.randomUUID(),
+    epoch: previous?.epoch ?? room.anchor.epoch,
     receipts: previous?.receipts ?? new Map(),
     seq: previous?.seq ?? 0,
     playback: playbackState(room.anchor, current),
@@ -134,7 +132,7 @@ const persistMembers = async (tx: Tx, before: RoomState, after: RoomState) => {
 };
 
 export const persistRoom = (
-  db: Database,
+  db: Database | Tx,
   before: RoomState,
   after: RoomState,
   signal?: AbortSignal

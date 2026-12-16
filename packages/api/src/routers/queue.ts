@@ -26,8 +26,10 @@ export const createQueueRouter = (
     userId: string,
     change: Parameters<typeof changeQueue>[3]
   ) => {
-    const { changes, ...result } = await runtime.mutate(jamId, () =>
-      changeQueue(db, jamId, userId, change)
+    const { changes, ...result } = await runtime.mutate(
+      jamId,
+      { userId, hostOnly: change.kind !== "add" },
+      (tx) => changeQueue(tx, jamId, userId, change)
     );
     schedule(db, jamId, changes);
     return result;

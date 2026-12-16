@@ -73,30 +73,28 @@ const linkedProvider = async (tx: Tx, userId: string, provider?: Provider) => {
   return link?.provider ?? null;
 };
 
-export const createJam = (db: Database, userId: string, name: string) =>
+export const createJam = (db: Tx, id: string, userId: string, name: string) =>
   withInvite((inviteCode) =>
     db.transaction(async (tx) => {
-      const id = crypto.randomUUID();
-      const hostMemberId = crypto.randomUUID();
+      const creatorId = crypto.randomUUID();
       await tx.insert(jam).values({
         id,
         name,
         inviteCode,
-        hostMemberId,
         createdByUserId: userId,
       });
       await tx.insert(jamMember).values({
-        id: hostMemberId,
+        id: creatorId,
         jamId: id,
         userId,
-        role: "host",
+        role: "member",
         provider: await linkedProvider(tx, userId),
         joinOrdinal: 1,
       });
       await tx
         .insert(jamPlayback)
         .values({ jamId: id, epoch: crypto.randomUUID() });
-      return { id, name, inviteCode, hostMemberId };
+      return { id, name, inviteCode, creatorId };
     })
   );
 
@@ -171,7 +169,11 @@ export const listMine = (db: Database, userId: string) =>
     .where(eq(jam.status, "active"))
     .orderBy(desc(jam.createdAt));
 
-export const getJam = async (db: Database, userId: string, jamId: string) => {
+export const getJam = async (
+  db: Database | Tx,
+  userId: string,
+  jamId: string
+) => {
   const [detail] = await db
     .select({
       id: jam.id,
@@ -222,19 +224,8 @@ export const inviteJamId = async (db: Database, code: string) => {
   return room.id;
 };
 
-// Only an empty, idle jam is vacant. A frozen timeline has no host until
-// the authority sees a live stream or a qualifying server observation.
-const vacant = async (tx: Tx, jamId: string) => {
-  const [room] = await tx
-    .select({ count: memberCount })
-    .from(jam)
-    .innerJoin(jamPlayback, eq(jamPlayback.jamId, jam.id))
-    .where(and(eq(jam.id, jamId), eq(jamPlayback.status, "idle")));
-  return room?.count === 0;
-};
-
 export const joinJam = (
-  db: Database,
+  db: Database | Tx,
   userId: string,
   code: string,
   provider?: Provider
@@ -258,11 +249,10 @@ export const joinJam = (
       .where(eq(jamMember.jamId, jamId));
     // Keep references to this member, but re-enter at the back of the host queue.
     const id = existing?.id ?? crypto.randomUUID();
-    const takeHost = !room.hostMemberId && (await vacant(tx, jamId));
     const values = {
       provider: provider ?? null,
       joinOrdinal: (last?.ordinal ?? 0) + 1,
-      role: takeHost ? "host" : "member",
+      role: "member",
       leftAt: null,
       joinedAt: new Date(),
     } as const;
@@ -277,14 +267,11 @@ export const joinJam = (
     if (!member) {
       throw new Error("Missing membership after join");
     }
-    if (takeHost) {
-      await tx.update(jam).set({ hostMemberId: id }).where(eq(jam.id, jamId));
-    }
     return member;
   });
 
 export const setProvider = (
-  db: Database,
+  db: Database | Tx,
   userId: string,
   jamId: string,
   provider: Provider | null
@@ -299,33 +286,6 @@ export const setProvider = (
       .set({ provider })
       .where(eq(jamMember.id, member.id));
     return { ...member, provider };
-  });
-
-export const leaveJam = (db: Database, userId: string, jamId: string) =>
-  db.transaction(async (tx) => {
-    const { member, room } = await requireMember(tx, jamId, userId);
-    await tx
-      .update(jamMember)
-      .set({ leftAt: new Date(), role: "member" })
-      .where(eq(jamMember.id, member.id));
-    if (room.hostMemberId !== member.id) {
-      return { hostMemberId: room.hostMemberId };
-    }
-    const [next] = await tx
-      .select({ id: jamMember.id })
-      .from(jamMember)
-      .where(and(eq(jamMember.jamId, jamId), isNull(jamMember.leftAt)))
-      .orderBy(jamMember.joinOrdinal)
-      .limit(1);
-    if (next) {
-      await tx
-        .update(jamMember)
-        .set({ role: "host" })
-        .where(eq(jamMember.id, next.id));
-    }
-    const hostMemberId = next?.id ?? null;
-    await tx.update(jam).set({ hostMemberId }).where(eq(jam.id, jamId));
-    return { hostMemberId };
   });
 
 export const endJam = (db: Database, userId: string, jamId: string) =>

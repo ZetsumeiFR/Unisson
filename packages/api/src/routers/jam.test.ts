@@ -13,11 +13,14 @@ import { closeTestDb, createTestDb, truncateAll } from "../testing/db";
 import { appRouter } from "./index";
 
 let db: Awaited<ReturnType<typeof createTestDb>>;
+let runtime: ReturnType<typeof testContext>["runtime"];
 const guests = ["a", "b", "c", "d", "e", "f"];
 const crockford = /^[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{10}$/u;
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u;
 const client = (userId?: string) =>
-  createRouterClient(appRouter, { context: testContext({ db, userId }) }).jam;
+  createRouterClient(appRouter, {
+    context: testContext({ db, userId, runtime }),
+  }).jam;
 const create = () => client("host").create({ name: "Mix" });
 const missing = { code: "NOT_FOUND" };
 const forbidden = { code: "FORBIDDEN" };
@@ -31,6 +34,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  ({ runtime } = testContext({ db }));
   await truncateAll(db);
   await db.insert(user).values(
     ["host", ...guests].map((id) => ({
@@ -202,6 +206,12 @@ test("rejoin preserves identity but loses priority for host succession", async (
     joinOrdinal: 4,
     leftAt: null,
   });
+  // Both candidates must be live. Opening the returning member first must
+  // not override the earlier join ordinal of the other listener.
+  const returning = await client("a").subscribe({ jamId });
+  await returning.next();
+  const incumbent = await client("b").subscribe({ jamId });
+  await incumbent.next();
   expect(await client("host").leave({ jamId })).toEqual({
     hostMemberId: second.id,
   });
