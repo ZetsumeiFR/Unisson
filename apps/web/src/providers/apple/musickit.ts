@@ -1,7 +1,10 @@
 import { client } from "@/utils/orpc";
 
-interface MusicKitInstance {
+import type { ApplePlayer } from "./adapter";
+
+interface MusicKitInstance extends ApplePlayer {
   authorize: () => Promise<string | undefined>;
+  readonly isAuthorized: boolean;
   readonly storefrontId: string;
   unauthorize: () => Promise<void>;
 }

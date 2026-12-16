@@ -125,6 +125,20 @@ export const useRoom = (jamId: string) => {
   }, [readLinks, reason]);
 
   const measured = useClockEstimate(me?.provider === "apple_music");
+  const apple =
+    viewer?.catalogue?.provider === "apple_music" &&
+    me?.follow === "on" &&
+    view?.leaseId &&
+    !view.leaseLost &&
+    stands(stream)
+      ? {
+          clock: measured,
+          jamId,
+          memberId: me.id,
+          playable: view.playback.status === "playing" && !!view.binding,
+          session: stream.session,
+        }
+      : null;
   // To the millisecond: every event refines the offset by a fraction of one,
   // which is nothing to redraw the room's clocks for.
   const offsetMs = view
@@ -133,7 +147,11 @@ export const useRoom = (jamId: string) => {
   const serverNow = useCallback(() => localNow() + offsetMs, [offsetMs]);
 
   return {
+    apple,
     asking,
+    isHost: view
+      ? view.hostMemberId === room?.member.id
+      : room?.member.role === "host",
     jam,
     linked,
     links,

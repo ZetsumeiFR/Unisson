@@ -23,6 +23,7 @@ import {
   FramePanel,
   FrameTitle,
 } from "@/components/reui/frame";
+import { AppleListening } from "@/components/room/apple-listening";
 import { LeaveJam } from "@/components/room/leave-jam";
 import { Participants } from "@/components/room/participants/participants";
 import { NowPlaying } from "@/components/room/player/now-playing";
@@ -120,8 +121,19 @@ export interface JamRoomProps {
 export const JamRoom = ({ jamId }: JamRoomProps) => {
   const queryClient = useQueryClient();
   // Each region holds its own placeholder until the jam's stream has spoken.
-  const { asking, jam, linked, links, me, room, serverNow, stream, viewer } =
-    useRoom(jamId);
+  const {
+    apple,
+    asking,
+    isHost,
+    jam,
+    linked,
+    links,
+    me,
+    room,
+    serverNow,
+    stream,
+    viewer,
+  } = useRoom(jamId);
   const { view } = stream;
   // A member who leaves is taken off the stream by the server: that is no
   // lost connection to report.
@@ -185,10 +197,6 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
     );
   }
 
-  const isHost = view
-    ? view.hostMemberId === room?.member.id
-    : room?.member.role === "host";
-
   return (
     <RoomColumn wide>
       {room ? (
@@ -222,6 +230,7 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
         <StreamLost onRetry={stream.resubscribe} stale={view !== undefined} />
       ) : null}
       {view?.leaseLost ? <LeaseLost onTakeOver={stream.takeOver} /> : null}
+      {apple ? <AppleListening {...apple} /> : null}
       {viewer && !viewer.catalogue ? (
         <SpectatorNotice asking={asking} jamId={jamId} />
       ) : null}
