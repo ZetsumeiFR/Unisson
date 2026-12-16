@@ -371,6 +371,29 @@ interface State {
 export type FollowerMemory = Readonly<
   Omit<State, "side"> & { side: Readonly<ListenerSide> }
 >;
+
+/** Evidence for a local stop on disposal. A binding is not a claim: only
+ * the adopted/confirmed run or a newer outstanding play can own the audio. */
+export const ownsPlayback = (
+  memory: FollowerMemory | undefined,
+  track: ProviderRef
+): boolean => {
+  if (!memory || memory.side.diverged) {
+    return false;
+  }
+  const { run, issued, released, strike } = memory.side;
+  const id = key(track);
+  if (run?.track === id && !released && strike === null) {
+    return true;
+  }
+  return issued.some(
+    (launch) =>
+      launch.type === "play" &&
+      launch.track === id &&
+      launch.at > (run?.since ?? -NEVER)
+  );
+};
+
 interface Decision {
   readonly actions: readonly ProviderCommand[];
   /** Accepted evidence without the proposed command, for a rejected dispatch. */

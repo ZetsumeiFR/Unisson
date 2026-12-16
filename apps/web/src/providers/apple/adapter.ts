@@ -1,4 +1,6 @@
 import type { Observation, ProviderAdapter } from "@unisson/sync/adapter";
+import type { FollowerMemory } from "@unisson/sync/follower";
+import { ownsPlayback } from "@unisson/sync/follower";
 
 const events = [
   "playbackTimeDidChange",
@@ -17,6 +19,7 @@ export interface ApplePlayer {
   removeEventListener: (event: EventName, listener: () => void) => void;
   seekToTime: (seconds: number) => Promise<void>;
   setQueue: (options: { song: string; startTime: number }) => Promise<unknown>;
+  stop: () => Promise<void>;
 }
 
 // MusicKit.PlaybackStates (v3). A stop or the end of the queue is not
@@ -39,16 +42,45 @@ const phases: Record<number, Observation["phase"]> = {
 const releases = new WeakMap<ApplePlayer, Promise<void>>();
 export const waitForRelease = (player: ApplePlayer) => releases.get(player);
 
+// MusicKit v3 pause only pauses the element in state 2. In particular a
+// waiting or seeking element can resume on canplay/seeked. stop unloads it.
+const stopOwned = async (
+  player: ApplePlayer,
+  id: string,
+  attempts: number,
+  allowPause: boolean
+): Promise<void> => {
+  try {
+    if (allowPause) {
+      await player.pause();
+    } else {
+      await player.stop();
+    }
+  } catch {
+    // A rejected command may still have taken effect. Verify either way.
+  }
+  const phase = phases[player.playbackState];
+  if (
+    player.nowPlayingItem?.id !== id ||
+    phase === "paused" ||
+    phase === "ended"
+  ) {
+    return;
+  }
+  if (attempts > 1) {
+    return stopOwned(player, id, attempts - 1, false);
+  }
+  throw new Error("MusicKit did not stop owned playback");
+};
+
 export const createAppleAdapter = (
   player: ApplePlayer,
   now: () => number,
-  holdsLease: () => boolean,
-  initialTrack?: string
+  holdsLease: () => boolean
 ) => {
   let sampleN = 0;
   let loading = false;
-  let expected = initialTrack;
-  let incoming: string | undefined;
+  let expected = player.nowPlayingItem?.id;
   let tail = Promise.resolve();
   let disposed = false;
   let pausing = false;
@@ -63,38 +95,39 @@ export const createAppleAdapter = (
     }
   };
 
-  const teardown = () => {
+  const teardown = (memory: FollowerMemory | undefined) => {
     if (disposed) {
       return;
     }
     disposed = true;
-    let silenced: string | undefined;
-    const silence = async (afterCommand: boolean) => {
+    const silence = async (lateLaunch: boolean) => {
       const id = player.nowPlayingItem?.id;
-      if (!id || (id !== expected && id !== incoming) || pausing) {
+      if (
+        !id ||
+        pausing ||
+        !ownsPlayback(memory, { provider: "apple_music", providerTrackId: id })
+      ) {
         return;
       }
       const phase = phases[player.playbackState];
-      const late = afterCommand && silenced !== id;
-      if (!(late || phase === "playing" || phase === "buffering")) {
+      if (!lateLaunch && (phase === "paused" || phase === "ended")) {
         return;
       }
-      silenced = id;
-      await pause();
+      await stopOwned(player, id, 3, phase === "playing" || phase === "paused");
     };
     // Stop audible playback now, even inside the correction cooldown. A
-    // pending queue/play can still take physical effect after revocation.
+    // pending queue, play or seek can still take effect after revocation.
     const release = async () => {
-      const pending = loading;
-      await Promise.allSettled([tail, silence(false)]);
-      if (pending) {
-        await silence(true);
+      const lateLaunch = loading && phases[player.playbackState] === "paused";
+      const [result] = await Promise.allSettled([silence(false), tail]);
+      if (result.status === "rejected") {
+        throw result.reason;
       }
+      await silence(lateLaunch);
     };
-    releases.set(
-      player,
-      release().catch(() => undefined)
-    );
+    const done = release();
+    releases.set(player, done);
+    done.catch((error: unknown) => console.error("MusicKit teardown", error));
   };
 
   const enqueue = (command: () => Promise<void>) => {
@@ -154,7 +187,6 @@ export const createAppleAdapter = (
       enqueue(async () => {
         loading = true;
         const song = ref.providerTrackId;
-        incoming = song;
         const seconds = positionMs / 1000;
         try {
           // v3 can defer creating nowPlayingItem until play, in which
@@ -170,7 +202,6 @@ export const createAppleAdapter = (
           }
         } finally {
           loading = false;
-          incoming = undefined;
         }
       }),
     pause: () => guarded(pause),

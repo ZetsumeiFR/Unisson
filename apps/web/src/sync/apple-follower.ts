@@ -135,7 +135,7 @@ export const followApple = (options: Options) => {
     cancel?.();
     detach?.();
     detach = undefined;
-    adapter?.teardown();
+    adapter?.teardown(memory);
     adapter = undefined;
     memory = undefined;
     started = false;
@@ -217,12 +217,7 @@ export const followApple = (options: Options) => {
       if (!active() || adapter) {
         return;
       }
-      adapter = createAppleAdapter(
-        player,
-        now,
-        active,
-        current.binding?.providerTrackId
-      );
+      adapter = createAppleAdapter(player, now, active);
       const remove = adapter.subscribe(update);
       player.addEventListener("mediaPlaybackError", fail);
       detach = () => {

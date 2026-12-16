@@ -15,7 +15,7 @@ import {
   snapshot,
 } from "../../sync/testing";
 import type { ApplePlayer } from "./adapter";
-import { createAppleAdapter } from "./adapter";
+import { createAppleAdapter, waitForRelease } from "./adapter";
 
 const binding = {
   provider: "apple_music",
@@ -68,7 +68,16 @@ const musicKit = (ready = Promise.resolve()) => {
     },
     pause() {
       calls.push("pause");
-      this.playbackState = 3;
+      // v3 BasePlayer.pause only touches the element while isPlaying.
+      if (this.playbackState === 2) {
+        this.playbackState = 3;
+      }
+      return Promise.resolve();
+    },
+    stop() {
+      calls.push("stop");
+      this.playbackState = 4;
+      this.nowPlayingItem = null;
       return Promise.resolve();
     },
   };
@@ -188,6 +197,143 @@ const room = async (player = musicKit()) => {
     stream,
   };
 };
+
+const transient = [
+  { event: "waiting", state: 8 },
+  { event: "seeking", state: 6 },
+  { event: "loading", state: 1 },
+  { event: "stalled", state: 9 },
+];
+
+test.each(transient)(
+  "LEASE_LOST during $event prevents media recovery",
+  async ({ state }) => {
+    const { clock, start, stream, player, reports } = await room();
+    await start();
+    clock.advanceTo(900);
+    player.playbackState = state;
+    player.emit("playbackStateDidChange");
+    const count = reports.length;
+    stream.push(LEASE_LOST);
+    await settled();
+    await waitForRelease(player);
+    // An unpaused element resumes on canplay/seeked unless it was unloaded.
+    if (player.nowPlayingItem && player.playbackState !== 3) {
+      player.playbackState = 2;
+    }
+    player.emit("playbackStateDidChange");
+    expect(player.playbackState).toBe(4);
+    expect(player.nowPlayingItem).toBeNull();
+    expect(player.calls.slice(3)).toEqual(["stop"]);
+    expect(reports).toHaveLength(count);
+  }
+);
+
+test("room exit verifies stop and retries a still-running element", async () => {
+  const { player, session, start } = await room();
+  await start();
+  player.playbackState = 6;
+  const stop = player.stop.bind(player);
+  let attempts = 0;
+  player.stop = () => {
+    attempts += 1;
+    if (attempts === 1) {
+      player.playbackState = 2;
+      return Promise.resolve();
+    }
+    return stop();
+  };
+  session.follow(null);
+  await waitForRelease(player);
+  expect(attempts).toBe(2);
+  expect(player.playbackState).toBe(4);
+});
+
+test("paused takeover never owns a manually started former binding", async () => {
+  const { player, network, stream, clock, loop } = await room();
+  stream.push(LEASE_LOST);
+  await settled();
+  loop.takeOver(() => Promise.resolve(player));
+  const replacement = await network.nextFeed();
+  const paused = { ...playback, status: "paused" } as const;
+  replacement.push(
+    snapshot({
+      members,
+      binding,
+      playback: paused,
+      leaseId: "22222222-2222-4222-8222-222222222222",
+    })
+  );
+  await settled();
+  clock.advanceTo(12_000);
+  replacement.push(
+    commit(6, {
+      upsertMembers: members,
+      binding: { ...binding, providerTrackId: "456" },
+      playback: {
+        ...paused,
+        anchorPositionMs: 0,
+        currentItemId: "next",
+        playbackRev: 2,
+        queueVersion: 2,
+      },
+    })
+  );
+  await settled();
+  clock.advanceTo(15_000);
+  player.nowPlayingItem = { id: "123" };
+  player.playbackState = 2;
+  player.emit("nowPlayingItemDidChange");
+  clock.advanceTo(16_000);
+  player.currentPlaybackTime = 1;
+  player.emit("playbackTimeDidChange");
+  replacement.push(LEASE_LOST);
+  await settled();
+  await waitForRelease(player);
+  expect(player.calls).toEqual([]);
+  expect(player.playbackState).toBe(2);
+});
+
+test("a matching recording already playing on arrival is adopted", async () => {
+  const { player, start, loop } = await room();
+  player.nowPlayingItem = { id: "123" };
+  player.currentPlaybackTime = 1;
+  player.playbackState = 2;
+  await start();
+  loop.stop();
+  await waitForRelease(player);
+  expect(player.calls).toEqual(["pause"]);
+  expect(player.playbackState).toBe(3);
+});
+
+test("manual play of the paused binding after empty arrival stays unowned", async () => {
+  const { player, start, stream, loop } = await room();
+  stream.push(
+    commit(6, {
+      playback: { ...playback, status: "paused" },
+      upsertMembers: members,
+    })
+  );
+  await settled();
+  await start();
+  player.nowPlayingItem = { id: "123" };
+  player.playbackState = 2;
+  player.emit("nowPlayingItemDidChange");
+  loop.stop();
+  await waitForRelease(player);
+  expect(player.calls).toEqual([]);
+  expect(player.playbackState).toBe(2);
+});
+
+test("a resolved no-op pause escalates to stop while playback is live", async () => {
+  const { start, player, loop } = await room();
+  await start();
+  player.pause = () => Promise.resolve();
+  loop.stop();
+  await waitForRelease(player);
+  expect(player.calls.slice(3)).toEqual(["stop"]);
+  expect(player.playbackState).toBe(4);
+});
 
 test("stream end and provider change both stop the old player", async () => {
   const ended = await room();
