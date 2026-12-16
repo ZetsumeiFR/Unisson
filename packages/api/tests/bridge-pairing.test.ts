@@ -21,7 +21,7 @@ afterAll(async () => {
   }
 });
 
-const setup = async () => {
+const setupServer = async () => {
   await truncateAll(db);
   const origin = "http://127.0.0.1:3001";
   const owner = testSession("owner");
@@ -57,15 +57,31 @@ const setup = async () => {
   const headers = new Headers({
     authorization: `Bearer ${owner.session.token}`,
   });
+  return { auth, clock, context, headers, origin, rpc, web };
+};
+
+const createPC = (
+  {
+    auth,
+    clock,
+    context,
+    headers,
+    origin,
+    rpc,
+    web,
+  }: Awaited<ReturnType<typeof setupServer>>,
+  deviceName: string
+) => {
   const store = new Map<string, string>();
   const statuses: Status[] = [];
-  const network: { online: boolean } = { online: true };
+  const calls: string[] = [];
+  const network: { online: boolean; blocked?: string } = { online: true };
   const expired = Promise.withResolvers<void>();
   let snapshot = Promise.withResolvers<void>();
   const start = () =>
     createAgent({
       appVersion: "0.1.0",
-      deviceName: "Salon",
+      deviceName,
       clock: {
         now: clock.now,
         wait: (ms) => {
@@ -84,10 +100,12 @@ const setup = async () => {
       server: {
         origin,
         send: async (request) => {
-          if (!network.online) {
+          const path = new URL(request.url).pathname;
+          calls.push(path);
+          if (!network.online || path === network.blocked) {
             throw new Error("Unisson offline");
           }
-          if (new URL(request.url).pathname.startsWith("/api/auth/")) {
+          if (path.startsWith("/api/auth/")) {
             return auth.handler(request);
           }
           const paired = await auth.api.getSession({
@@ -147,15 +165,110 @@ const setup = async () => {
   };
   return {
     agent,
+    calls,
     expired: expired.promise,
     network,
     pair,
+    snapshot: () => snapshot.promise,
     start,
     statuses,
     store,
     web,
   };
 };
+
+const setup = async () => createPC(await setupServer(), "Salon");
+
+const registerPath = "/rpc/devices/register";
+const subscribePath = "/rpc/me/playback/subscribe";
+
+test("restarting PC B after interrupted registration lists both PCs before playback and preserves B when A unpairs", async () => {
+  const server = await setupServer();
+  const { web } = server;
+  const a = createPC(server, "Salon");
+  const b = createPC(server, "Bureau");
+  await a.pair();
+  b.network.blocked = registerPath;
+  await b.agent.run("pair");
+  expect(b.store.size).toBe(2);
+  expect(b.calls).toContain(registerPath);
+  expect(b.calls).not.toContain(subscribePath);
+  expect(b.statuses.some((state) => state.linked)).toBe(false);
+  expect(await web.devices.list()).toHaveLength(1);
+  b.network.blocked = undefined;
+  b.calls.length = 0;
+  const restarted = b.start();
+  await restarted.run("restore");
+  expect(b.calls[0]).toBe(registerPath);
+  expect((await web.devices.list()).map(({ name }) => name).sort()).toEqual([
+    "Bureau",
+    "Salon",
+  ]);
+  await b.snapshot();
+  expect(b.statuses.at(-1)?.linked).toBe(true);
+  await a.agent.run("unlink");
+  expect(await web.devices.list()).toEqual([
+    expect.objectContaining({ name: "Bureau" }),
+  ]);
+  expect((await web.providers.status()).youtube.linked).toBe(true);
+  await restarted.run("unlink");
+  expect(await web.devices.list()).toEqual([]);
+  expect((await web.providers.status()).youtube.linked).toBe(false);
+});
+
+test("offline startup keeps both credentials pending until registration and linking succeed", async () => {
+  const pc = await setup();
+  pc.network.blocked = registerPath;
+  await pc.agent.run("pair");
+  expect(pc.store.size).toBe(2);
+  const saved = new Map(pc.store);
+  pc.network.online = false;
+  pc.network.blocked = undefined;
+  pc.calls.length = 0;
+  const restarted = pc.start();
+  await restarted.run("restore");
+  expect(pc.calls).toEqual([registerPath]);
+  expect(pc.store).toEqual(saved);
+  expect(pc.statuses.at(-1)).toMatchObject({
+    busy: false,
+    linked: false,
+    message: expect.stringContaining("En attente d’enregistrement"),
+  });
+  expect(await pc.web.devices.list()).toEqual([]);
+  pc.network.online = true;
+  pc.network.blocked = "/rpc/providers/youtube/markLinked";
+  await restarted.run("pair");
+  expect(await pc.web.devices.list()).toHaveLength(1);
+  expect(pc.calls).not.toContain(subscribePath);
+  expect(pc.statuses.some((state) => state.linked)).toBe(false);
+  expect(pc.statuses.at(-1)?.message).toContain("En attente d’enregistrement");
+  pc.network.blocked = undefined;
+  await restarted.run("pair");
+  await pc.snapshot();
+  expect(pc.store).toEqual(saved);
+  expect(await pc.web.devices.list()).toHaveLength(1);
+  expect((await pc.web.providers.status()).youtube.linked).toBe(true);
+  await restarted.run("unlink");
+});
+
+test("restore confirms the device but never reverses an intentional YouTube unlink", async () => {
+  const pc = await setup();
+  await pc.pair();
+  // Stop the original stream while keeping both credentials, as on restart.
+  pc.network.online = false;
+  await pc.agent.run("unlink");
+  pc.network.online = true;
+  await pc.web.providers.youtube.unlink();
+  pc.calls.length = 0;
+  const restarted = pc.start();
+  await restarted.run("restore");
+  expect(pc.calls[0]).toBe(registerPath);
+  expect(pc.calls).not.toContain(subscribePath);
+  expect(pc.statuses.at(-1)?.linked).toBe(false);
+  expect((await pc.web.providers.status()).youtube.linked).toBe(false);
+  expect(await pc.web.devices.list()).toHaveLength(1);
+  await restarted.run("unlink");
+});
 
 test("Délier then re-pair the same PC and revoke it leaves no device or YouTube link", async () => {
   const { agent, expired, pair, store, web } = await setup();

@@ -168,6 +168,25 @@ test("revoking an idle bridge keeps the link while another agent remains", async
   expect((await web.providers.status()).youtube.linked).toBe(false);
 });
 
+test("playback refuses an unregistered bearer even when another device links YouTube", async () => {
+  const { agent, owner, web } = await setup();
+  const other = {
+    ...owner.session,
+    id: crypto.randomUUID(),
+    token: crypto.randomUUID(),
+  };
+  await db.insert(session).values(other);
+  await db.insert(bridgeDevice).values({ sessionId: other.id, name: "Salon" });
+  await web.providers.youtube.markLinked({ deviceName: "Salon" });
+  await expect(agent.me.playback.subscribe()).rejects.toMatchObject({
+    code: "FORBIDDEN",
+  });
+  await agent.devices.register({ name: "Bureau" });
+  const stream = await agent.me.playback.subscribe();
+  expect((await stream.next()).value).toMatchObject({ type: "snapshot" });
+  await stream.return?.();
+});
+
 test("YouTube linking requires the feature flag", async () => {
   const { agent } = await setup(false);
   await expect(

@@ -90,8 +90,10 @@ export const createAgent = (options: Options) => {
     );
   };
 
-  const connectCompanion = async (interactive: boolean) => {
-    const saved = await store.get(COMPANION);
+  const connectCompanion = async (
+    saved: string | undefined,
+    interactive: boolean
+  ) => {
     update({ ytmd: "En attente", message: "Connexion à YTMDesktop…" });
     if (saved) {
       try {
@@ -117,6 +119,50 @@ export const createAgent = (options: Options) => {
     await store.set(COMPANION, token);
     await store.save();
     return true;
+  };
+
+  const confirm = async <T>(request: () => Promise<T>): Promise<T> => {
+    update({ message: "En attente d’enregistrement…" });
+    try {
+      return await request();
+    } catch (cause) {
+      throw new PairingError(
+        "En attente d’enregistrement. Vérifie la connexion à Unisson, puis clique sur « Appairer… ».",
+        { cause }
+      );
+    }
+  };
+
+  const preparePlayback = async (
+    client: ReturnType<typeof bearerClient>,
+    interactive: boolean
+  ) => {
+    const saved = await store.get(COMPANION);
+    const register = () => client.devices.register({ name: deviceName });
+    // Both keys can survive a crash before register. The account-wide link
+    // might belong to another PC and cannot prove this session is registered.
+    if (saved) {
+      device = await confirm(register);
+    }
+    const { youtube } = await client.providers.status();
+    update({ unisson: "Appairé" });
+    if (!youtube.enabled) {
+      throw new PairingError("YouTube Music est désactivé sur le serveur.");
+    }
+    if (!(await connectCompanion(saved, interactive))) {
+      throw new PairingError("Relance l’appairage pour connecter YTMDesktop.");
+    }
+    update({ ytmd: "Connecté" });
+    if (!saved) {
+      device = await confirm(register);
+    }
+    if (interactive) {
+      await confirm(() => client.providers.youtube.markLinked({ deviceName }));
+    } else if (!youtube.linked) {
+      throw new PairingError(
+        "En attente d’enregistrement. Clique sur « Appairer… » pour lier YouTube Music."
+      );
+    }
   };
 
   const connect = async (action: Action) => {
@@ -148,21 +194,7 @@ export const createAgent = (options: Options) => {
       await clear(false);
       return;
     }
-    const { youtube } = await client.providers.status();
-    update({ unisson: "Appairé" });
-    if (!youtube.enabled) {
-      throw new PairingError("YouTube Music est désactivé sur le serveur.");
-    }
-    if (!(await connectCompanion(action === "pair"))) {
-      throw new PairingError("Relance l’appairage pour connecter YTMDesktop.");
-    }
-    update({ ytmd: "Connecté", message: "Enregistrement du PC…" });
-    if (action === "pair") {
-      device = await client.devices.register({ name: deviceName });
-      await client.providers.youtube.markLinked({ deviceName });
-    } else if (!youtube.linked) {
-      throw new PairingError("Relance l’appairage pour lier YouTube Music.");
-    }
+    await preparePlayback(client, action === "pair");
     update({ linked: true, message: "Ce PC est prêt à écouter." });
     watchPlayback(client, current.signal, clock, options.receive);
   };
