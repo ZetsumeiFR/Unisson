@@ -26,7 +26,59 @@ const requireApple = (context: Context) => {
 
 const storefront = /^[a-z]{2}$/u;
 
+const unlink = async (
+  context: Context,
+  userId: string,
+  name: typeof providerLink.$inferSelect.provider
+) => {
+  if (name === "spotify") {
+    context.runtime.spotifyConnection(userId, false);
+    await getServices(context).unlinkSpotify(userId);
+  }
+  await context.db
+    .delete(providerLink)
+    .where(
+      and(eq(providerLink.userId, userId), eq(providerLink.provider, name))
+    );
+  if (name === "youtube_music") {
+    context.runtime.youtubeChanged(userId);
+  }
+  return { linked: false };
+};
+
 export const providersRouter = {
+  youtube: {
+    markLinked: protectedProcedure
+      .input(z.strictObject({ deviceName: z.string().trim().min(1).max(128) }))
+      .handler(async ({ context, input }) => {
+        if (!getServices(context).env.youtubeEnabled) {
+          throw new ORPCError("FORBIDDEN");
+        }
+        const userId = context.session.user.id;
+        const values = {
+          displayName: `YouTube Music (${input.deviceName})`,
+          status: "linked" as const,
+          errorCode: null,
+        };
+        await context.db
+          .insert(providerLink)
+          .values({
+            id: crypto.randomUUID(),
+            userId,
+            provider: "youtube_music",
+            ...values,
+          })
+          .onConflictDoUpdate({
+            target: [providerLink.userId, providerLink.provider],
+            set: values,
+          });
+        context.runtime.youtubeChanged(userId);
+        return { linked: true };
+      }),
+    unlink: protectedProcedure.handler(({ context }) =>
+      unlink(context, context.session.user.id, "youtube_music")
+    ),
+  },
   apple: {
     developerToken: protectedProcedure.handler(({ context }) =>
       createAppleDeveloperToken({
@@ -134,20 +186,7 @@ export const providersRouter = {
 
   unlink: protectedProcedure
     .input(z.object({ provider: z.enum(provider.enumValues) }))
-    .handler(async ({ context, input }) => {
-      const userId = context.session.user.id;
-      if (input.provider === "spotify") {
-        context.runtime.spotifyConnection(userId, false);
-        await getServices(context).unlinkSpotify(userId);
-      }
-      await context.db
-        .delete(providerLink)
-        .where(
-          and(
-            eq(providerLink.userId, userId),
-            eq(providerLink.provider, input.provider)
-          )
-        );
-      return { linked: false };
-    }),
+    .handler(({ context, input }) =>
+      unlink(context, context.session.user.id, input.provider)
+    ),
 };

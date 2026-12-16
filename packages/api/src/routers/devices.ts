@@ -1,6 +1,6 @@
 import { ORPCError } from "@orpc/server";
-import { session } from "@unisson/db/schema/auth";
-import { bridgeDevice } from "@unisson/db/schema/unisson";
+import { session, user } from "@unisson/db/schema/auth";
+import { bridgeDevice, providerLink } from "@unisson/db/schema/unisson";
 import { and, desc, eq, gt, inArray } from "drizzle-orm";
 import { z } from "zod";
 
@@ -46,23 +46,56 @@ export const devicesRouter = {
     .input(z.object({ sessionId: z.string().min(1) }))
     .handler(async ({ context, input }) => {
       const { db, runtime } = context;
-      const [deleted] = await db
-        .delete(session)
-        .where(
-          and(
-            eq(session.id, input.sessionId),
-            eq(session.userId, context.session.user.id),
-            inArray(
-              session.id,
-              db.select({ id: bridgeDevice.sessionId }).from(bridgeDevice)
+      const userId = context.session.user.id;
+      const unlinked = await db.transaction(async (tx) => {
+        // Serialize simultaneous revocations before counting remaining agents.
+        await tx
+          .select({ id: user.id })
+          .from(user)
+          .where(eq(user.id, userId))
+          .for("update");
+        const [deleted] = await tx
+          .delete(session)
+          .where(
+            and(
+              eq(session.id, input.sessionId),
+              eq(session.userId, userId),
+              inArray(
+                session.id,
+                tx.select({ id: bridgeDevice.sessionId }).from(bridgeDevice)
+              )
             )
           )
-        )
-        .returning({ id: session.id });
-      if (!deleted) {
-        throw new ORPCError("NOT_FOUND");
+          .returning({ id: session.id });
+        if (!deleted) {
+          throw new ORPCError("NOT_FOUND");
+        }
+        const [other] = await tx
+          .select({ id: session.id })
+          .from(bridgeDevice)
+          .innerJoin(session, eq(session.id, bridgeDevice.sessionId))
+          .where(
+            and(eq(session.userId, userId), gt(session.expiresAt, new Date()))
+          )
+          .limit(1);
+        if (other) {
+          return false;
+        }
+        const links = await tx
+          .delete(providerLink)
+          .where(
+            and(
+              eq(providerLink.userId, userId),
+              eq(providerLink.provider, "youtube_music")
+            )
+          )
+          .returning({ id: providerLink.id });
+        return links.length > 0;
+      });
+      await runtime.revokeSession(input.sessionId);
+      if (unlinked) {
+        runtime.youtubeChanged(userId);
       }
-      await runtime.revokeSession(deleted.id);
-      return { sessionId: deleted.id };
+      return { sessionId: input.sessionId };
     }),
 };

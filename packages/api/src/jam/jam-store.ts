@@ -9,6 +9,7 @@ import {
 } from "@unisson/db/schema/unisson";
 import type { SQL } from "drizzle-orm";
 import { and, desc, eq, isNull, max, sql } from "drizzle-orm";
+import { linked } from "./match-needs";
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Provider = typeof providerLink.$inferSelect.provider;
@@ -154,6 +155,20 @@ const currentMember = (userId: string) =>
     eq(jamMember.userId, userId),
     isNull(jamMember.leftAt)
   );
+
+export const latestYouTubeJam = async (db: Database, userId: string) => {
+  const [room] = await db
+    .select({ id: jam.id })
+    .from(jam)
+    .innerJoin(jamMember, currentMember(userId))
+    .innerJoin(providerLink, linked)
+    .where(
+      and(eq(jam.status, "active"), eq(jamMember.provider, "youtube_music"))
+    )
+    .orderBy(desc(jamMember.joinedAt), desc(jamMember.id))
+    .limit(1);
+  return room?.id ?? null;
+};
 
 export const listMine = (db: Database, userId: string) =>
   db
