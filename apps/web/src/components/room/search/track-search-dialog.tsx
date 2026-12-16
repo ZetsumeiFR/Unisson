@@ -10,7 +10,10 @@ import { Skeleton } from "@unisson/ui/components/skeleton";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ProviderLogo } from "@/components/app-shell/provider-logo";
+import {
+  ATTRIBUTION_SIZE,
+  ProviderLogo,
+} from "@/components/app-shell/provider-logo";
 import { INLINE_ERROR } from "@/components/jams/request";
 import { SERVICES } from "@/components/providers/services";
 import type { Catalogue, Viewer } from "@/components/room/viewer";
@@ -36,8 +39,6 @@ import type { FoundTrack } from "./search-result";
 const TYPING_PAUSE_MS = 300;
 /** How long a catalogue's answer to a query is shown again without asking. */
 const FRESH_MS = 60_000;
-/** Spotify's guidelines forbid its icon below 21 px. */
-const ATTRIBUTION_SIZE = 21;
 
 const NO_RESULTS: readonly FoundTrack[] = [];
 
@@ -76,8 +77,8 @@ const SearchFooter = ({ children }: SearchFooterProps) => (
 );
 
 /**
- * Stands in for the search while the room reads again who is looking: no
- * catalogue is asked before the server has said which one is the member's.
+ * Stands in for the search while the jam's stream is asked again: no catalogue
+ * is searched before the server has said which one is the member's.
  */
 const SearchOnHold = () => (
   <div aria-busy="true" className="flex min-w-0 flex-col">
@@ -122,18 +123,20 @@ const TrackSearch = ({ catalogue, jamId }: TrackSearchProps) => {
       meta: INLINE_ERROR,
       queryFn: async ({ signal }) => {
         // The server searches the service the member is on when the request
-        // arrives. Nothing is sent before it has said that this is still the
-        // one searched here: elsewhere, the same words could spend YouTube
-        // Music's quota.
-        await checks.confirm(signal);
+        // arrives. This search exists only while the jam's stream holds the
+        // member on the one searched here, and the stream says at once when
+        // another device moves them: that is what keeps words typed for
+        // another service from spending YouTube Music's quota.
         const found = await checks.guard(
           orpc.catalog.search.call(input, { signal })
         );
-        // An answer names its service, not its storefront: it is kept only if
-        // the member did not move while it was read.
-        await checks.confirm(signal);
+        // An answer names its service: one read for another is not kept.
         if (found.some((track) => track.provider !== provider)) {
           throw checks.moved();
+        }
+        // It does not name its storefront, and neither does the stream.
+        if (catalogue.storefront) {
+          await checks.confirmStorefront();
         }
         return found;
       },
@@ -236,7 +239,7 @@ export interface TrackSearchDialogProps {
   /** Called once the opening or closing animation has ended. */
   readonly onOpenChangeComplete: (open: boolean) => void;
   readonly open: boolean;
-  /** Unknown while the room reads again who is looking. */
+  /** Unknown while the member's view of the jam is being read. */
   readonly viewer: Viewer | undefined;
 }
 
@@ -257,7 +260,7 @@ export const TrackSearchDialog = ({
   >
     {/* Keyed by catalogue: nothing typed or found for one outlives a change
         of service. */}
-    {viewer?.catalogue ? (
+    {viewer?.canAdd && viewer.catalogue ? (
       <TrackSearch
         catalogue={viewer.catalogue}
         jamId={jamId}

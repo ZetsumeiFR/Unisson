@@ -6,6 +6,12 @@ import youtubeMusicLogo from "@/assets/providers/youtube-music.svg";
 
 export type ProviderId = "spotify" | "apple_music" | "youtube_music";
 
+/**
+ * The size of a logo set beside what its service provided, in px: Spotify's
+ * guidelines forbid its icon below 21 px.
+ */
+export const ATTRIBUTION_SIZE = 21;
+
 const PROVIDER_METADATA: Record<
   ProviderId,
   { readonly alt: string; readonly src: string }

@@ -1,10 +1,10 @@
 import type { Announcements, UniqueIdentifier } from "@dnd-kit/core";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Button } from "@unisson/ui/components/button";
 import { cn } from "@unisson/ui/lib/utils";
 import { GripVerticalIcon } from "lucide-react";
 import type { RefObject } from "react";
-import { useCallback, useId, useMemo } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { failureCause, hasCode } from "@/components/jams/request";
@@ -14,11 +14,11 @@ import {
   SortableItem,
   SortableItemHandle,
 } from "@/components/reui/sortable";
-import { useViewerChecks, ViewerMoved } from "@/components/room/viewer-checks";
+import { useViewerChecks } from "@/components/room/viewer-checks";
 import { orpc } from "@/utils/orpc";
 
 import type { Queue, QueueEntry } from "./queue-data";
-import { entryTitle, rereadQueue, scopedQueueKey } from "./queue-data";
+import { entryTitle } from "./queue-data";
 import { CurrentRow, ROWS } from "./queue-list";
 import { QueueRow } from "./queue-row";
 import { RemoveTrack } from "./remove-track";
@@ -42,6 +42,16 @@ const LIST_ITEM = {
 
 const entryId = (entry: QueueEntry): string => entry.id;
 
+/** The queue's tracks in the order the host has just given them. */
+const inOrder = (
+  entries: readonly QueueEntry[],
+  ids: readonly string[]
+): QueueEntry[] => {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+
+  return ids.flatMap((id) => byId.get(id) ?? []);
+};
+
 const moveFailure = (error: unknown): string => {
   if (hasCode(error, "FORBIDDEN")) {
     return "Seul l'hôte peut réordonner la file.";
@@ -55,6 +65,7 @@ const moveFailure = (error: unknown): string => {
 interface SortableRowProps {
   /** Set by the kit on the copy it draws under the pointer. */
   readonly className?: string;
+  readonly disabled: boolean;
   readonly entry: QueueEntry;
   readonly focusAfterRef: RefObject<HTMLElement | null>;
   readonly hintId: string;
@@ -66,6 +77,7 @@ interface SortableRowProps {
 
 const SortableRow = ({
   className,
+  disabled,
   entry,
   focusAfterRef,
   hintId,
@@ -77,10 +89,13 @@ const SortableRow = ({
 
   return (
     // The copy under the pointer is drawn outside the list: without
-    // `list-none` the browser would give that lone item a bullet.
+    // `list-none` the browser would give that lone item a bullet. The kit
+    // dims a disabled row whole; a track stays readable, only its two
+    // buttons go inert.
     <SortableItem
       {...LIST_ITEM}
-      className={cn("list-none", className)}
+      className={cn("list-none data-[disabled=true]:opacity-100", className)}
+      disabled={disabled}
       render={<li />}
       value={value}
     >
@@ -93,6 +108,7 @@ const SortableRow = ({
               <Button
                 aria-describedby={hintId}
                 aria-label={`Déplacer « ${title} »`}
+                disabled={disabled}
                 size="icon-sm"
                 type="button"
                 variant="ghost"
@@ -105,6 +121,7 @@ const SortableRow = ({
         listening
         trailing={
           <RemoveTrack
+            disabled={disabled}
             focusAfterRef={focusAfterRef}
             itemId={entry.id}
             jamId={jamId}
@@ -118,12 +135,12 @@ const SortableRow = ({
 };
 
 export interface HostQueueProps {
+  /** The rows stay and stop answering while the server confirms the host. */
+  readonly disabled: boolean;
   /** Takes focus after a removal, when the row that had it is gone. */
   readonly focusAfterRef: RefObject<HTMLElement | null>;
   readonly jamId: string;
   readonly queue: Queue;
-  /** Names the catalogue this copy of the queue was read for. */
-  readonly scope: string;
 }
 
 /**
@@ -131,54 +148,44 @@ export interface HostQueueProps {
  * removed.
  */
 export const HostQueue = ({
+  disabled,
   focusAfterRef,
   jamId,
   queue,
-  scope,
 }: HostQueueProps) => {
-  const queryClient = useQueryClient();
   const hintId = useId();
   const { upcoming, version } = queue;
   const checks = useViewerChecks();
+  // The order the host has just set. It stands for the version of the queue
+  // it was set on: the stream's next one, the saved order or someone else's
+  // change, takes over as soon as it arrives.
+  const [draft, setDraft] = useState<{
+    readonly ids: readonly string[];
+    readonly version: number;
+  } | null>(null);
+  const shown = useMemo(
+    () =>
+      draft?.version === version ? inOrder(upcoming, draft.ids) : [...upcoming],
+    [draft, upcoming, version]
+  );
   const { mutate } = useMutation(
     orpc.queue.move.mutationOptions({
-      // An order is saved only for a host the server still takes for one.
-      mutationFn: async (input) => {
-        await checks.confirm();
-        return checks.guard(orpc.queue.move.call(input));
-      },
+      // A refusal has the room read again who is looking.
+      mutationFn: (input) => checks.guard(orpc.queue.move.call(input)),
       onError: (error) => {
-        // The room is reading again who is looking: it shows what changed.
-        if (error instanceof ViewerMoved) {
-          return;
-        }
+        setDraft(null);
         toast.error("Ordre non enregistré", {
           description: moveFailure(error),
         });
-      },
-      // The order on screen was set before the answer: read the saved one.
-      onSettled: () => {
-        rereadQueue(queryClient, jamId);
-      },
-      // The next move must quote this version, even before that read lands.
-      onSuccess: (saved) => {
-        queryClient.setQueryData(scopedQueueKey(jamId, scope), (current) =>
-          current ? { ...current, version: saved.version } : current
-        );
       },
     })
   );
 
   const showOrder = useCallback(
     (next: QueueEntry[]) => {
-      const shown = scopedQueueKey(jamId, scope);
-      // A read in flight would put the previous order back on screen.
-      queryClient.cancelQueries({ queryKey: shown });
-      queryClient.setQueryData(shown, (current) =>
-        current ? { ...current, upcoming: next } : current
-      );
+      setDraft({ ids: next.map(entryId), version });
     },
-    [jamId, queryClient, scope]
+    [version]
   );
   const saveOrder = useCallback(
     (next: QueueEntry[], { overIndex }: SortableCommitMeta<QueueEntry>) => {
@@ -198,11 +205,11 @@ export const HostQueue = ({
 
   const accessibility = useMemo(() => {
     const titleOf = (id: UniqueIdentifier): string => {
-      const entry = upcoming.find((candidate) => candidate.id === id);
+      const entry = shown.find((candidate) => candidate.id === id);
       return entry ? entryTitle(entry) : "Ce morceau";
     };
     const placeOf = (id: UniqueIdentifier): string =>
-      `position ${upcoming.findIndex((entry) => entry.id === id) + 1} sur ${upcoming.length}`;
+      `position ${shown.findIndex((entry) => entry.id === id) + 1} sur ${shown.length}`;
     const announcements: Announcements = {
       onDragCancel: ({ active }) =>
         `Déplacement annulé : « ${titleOf(active.id)} » reste en ${placeOf(active.id)}.`,
@@ -218,7 +225,7 @@ export const HostQueue = ({
       announcements,
       screenReaderInstructions: { draggable: REORDER_HINT },
     };
-  }, [upcoming]);
+  }, [shown]);
 
   return (
     <>
@@ -232,13 +239,14 @@ export const HostQueue = ({
         onValueChange={showOrder}
         onValueCommit={saveOrder}
         render={<ul />}
-        value={upcoming}
+        value={shown}
       >
         {queue.current ? (
           <CurrentRow entry={queue.current} indented listening />
         ) : null}
-        {upcoming.map((entry) => (
+        {shown.map((entry) => (
           <SortableRow
+            disabled={disabled}
             entry={entry}
             focusAfterRef={focusAfterRef}
             hintId={hintId}

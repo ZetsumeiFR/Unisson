@@ -1,11 +1,12 @@
+import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createContext, use, useMemo } from "react";
 
 import { hasCode, retryUnlessRefused } from "@/components/jams/request";
-import { orpc } from "@/utils/orpc";
+import { LINKS_QUERY } from "@/components/providers/links-query";
 
 import type { Viewer } from "./viewer";
-import { scopeOf, viewerOf } from "./viewer";
+import { catalogueOf, scopeOf } from "./viewer";
 
 /** The server no longer reports the viewer a request was made for. */
 export class ViewerMoved extends Error {
@@ -23,34 +24,19 @@ export const retryUnlessMoved = (
 ): boolean =>
   !(error instanceof ViewerMoved) && retryUnlessRefused(failureCount, error);
 
-interface Read {
-  readonly state: { readonly error: unknown };
-}
-
-/** Whether a read was refused by the server, or found the viewer moved. */
-export const wasTurnedAway = ({ state }: Read): boolean =>
-  state.error instanceof ViewerMoved || hasCode(state.error, "FORBIDDEN");
-
 /**
- * For a read's `refetchOnMount` and `retryOnMount`. A read that was turned
- * away has had the room read the viewer again. If that leaves the viewer as
- * they were, the read is not sent again on its own, which would have the room
- * ask in a loop: its failure is shown, with a retry.
- */
-export const unlessTurnedAway = (read: Read): boolean => !wasTurnedAway(read);
-
-/**
- * The server answers for whoever the member is when a request reaches it,
- * which another device may have changed since the room last read it. These
- * checks tie a request to the viewer it was made for.
+ * The jam's stream tells the room who is looking, as it changes. It does not
+ * carry the member's links, which another device may change too. These checks
+ * tie a request to the viewer it was made for where the stream cannot.
  */
 export interface ViewerChecks {
   /**
-   * Asks the server who is looking, now. Rejects with `ViewerMoved`, and has
-   * the room read the viewer again, unless the answer is the viewer these
-   * checks stand for.
+   * For an answer read from a catalogue that has storefronts: neither the
+   * answer nor the stream names the storefront it was read for. Asks the
+   * server for the member's links, now, and rejects with `ViewerMoved`
+   * unless they still name the catalogue these checks stand for.
    */
-  readonly confirm: (signal?: AbortSignal) => Promise<void>;
+  readonly confirmStorefront: () => Promise<void>;
   /**
    * Passes a request through. A refusal says the member's rights are not what
    * the room shows: the room reads the viewer again.
@@ -72,7 +58,6 @@ export const useViewerChecks = (): ViewerChecks => {
 
 export interface ViewerChecksProviderProps {
   readonly children: ReactNode;
-  readonly jamId: string;
   /** Called when something shows the room's idea of the viewer is out of date. */
   readonly onMoved: () => void;
   /** The viewer the room shows; unknown while it is being read. */
@@ -81,11 +66,11 @@ export interface ViewerChecksProviderProps {
 
 export const ViewerChecksProvider = ({
   children,
-  jamId,
   onMoved,
   viewer,
 }: ViewerChecksProviderProps) => {
-  const isHost = viewer?.isHost;
+  const queryClient = useQueryClient();
+  const provider = viewer?.catalogue?.provider ?? null;
   const scope = viewer && scopeOf(viewer.catalogue);
   const checks = useMemo<ViewerChecks>(() => {
     const moved = () => {
@@ -102,38 +87,19 @@ export const ViewerChecksProvider = ({
         throw error;
       }
     };
-    const read = async (signal?: AbortSignal) => {
-      try {
-        return await Promise.all([
-          orpc.jam.get.call({ jamId }, { signal }),
-          orpc.providers.status.call(undefined, { signal }),
-        ]);
-      } catch (error) {
-        // The jam is gone, or the member is no longer in it.
-        if (hasCode(error, "FORBIDDEN", "NOT_FOUND")) {
-          onMoved();
-        }
-        throw error;
-      }
-    };
-    const confirm = async (signal?: AbortSignal) => {
-      // An unknown viewer is already being read: there is nothing to confirm.
-      if (scope === undefined) {
-        throw new ViewerMoved();
-      }
-      const [room, links] = await read(signal);
-      const now = viewerOf(room, links);
-      const isSame =
-        now !== undefined &&
-        now.isHost === isHost &&
-        scopeOf(now.catalogue) === scope;
-      if (!isSame) {
+    const confirmStorefront = async () => {
+      // Read into the copy the room watches: links that moved reach it too.
+      const links = await queryClient.fetchQuery({
+        ...LINKS_QUERY,
+        staleTime: 0,
+      });
+      if (scopeOf(catalogueOf(provider, links)) !== scope) {
         throw moved();
       }
     };
 
-    return { confirm, guard, moved };
-  }, [isHost, jamId, onMoved, scope]);
+    return { confirmStorefront, guard, moved };
+  }, [onMoved, provider, queryClient, scope]);
 
   return <Checks value={checks}>{children}</Checks>;
 };

@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@unisson/ui/components/button";
 import {
@@ -23,8 +23,16 @@ import {
   FramePanel,
   FrameTitle,
 } from "@/components/reui/frame";
+import { LeaveJam } from "@/components/room/leave-jam";
+import { Participants } from "@/components/room/participants/participants";
+import { NowPlaying } from "@/components/room/player/now-playing";
 import { QueuePanel } from "@/components/room/queue/queue-panel";
-import { useViewer } from "@/components/room/use-viewer";
+import {
+  LeaseLost,
+  StreamLost,
+  TrackAnnouncer,
+} from "@/components/room/room-notices";
+import { useRoom } from "@/components/room/use-room";
 import { ViewerChecksProvider } from "@/components/room/viewer-checks";
 import { orpc } from "@/utils/orpc";
 
@@ -111,8 +119,14 @@ export interface JamRoomProps {
 
 export const JamRoom = ({ jamId }: JamRoomProps) => {
   const queryClient = useQueryClient();
-  // Each region holds its own placeholder while the viewer is not known.
-  const { jam, links, recheck, room, viewer } = useViewer(jamId);
+  // Each region holds its own placeholder until the jam's stream has spoken.
+  const { jam, linked, links, me, recheck, room, serverNow, stream, viewer } =
+    useRoom(jamId);
+  const { view } = stream;
+  // A member who leaves is taken off the stream by the server: that is no
+  // lost connection to report.
+  const isLeaving =
+    useIsMutating({ mutationKey: orpc.jam.leave.mutationKey() }) > 0;
   const { refetch } = jam;
   const { refetch: refetchLinks } = links;
   const handleRetry = useCallback(() => {
@@ -159,7 +173,9 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
     );
   }
 
-  if (room?.member.provider && links.isError) {
+  // A member who listens is nobody the room can describe without their links.
+  const provider = me ? me.provider : room?.member.provider;
+  if (provider && links.isError && !linked) {
     return (
       <RoomColumn>
         <LoadFailure onRetry={handleRetryLinks} retrying={links.isFetching}>
@@ -169,57 +185,86 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
     );
   }
 
+  const isHost = view
+    ? view.hostMemberId === room?.member.id
+    : room?.member.role === "host";
+
   return (
     <RoomColumn wide>
       {room ? (
-        <header className="flex flex-col gap-0.5">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h2 className="text-xl leading-7 font-semibold tracking-tight text-balance">
-              {room.name}
-            </h2>
-            <Badge className="max-w-full" variant="outline">
-              <span className="truncate">{ROLE_LABELS[room.member.role]}</span>
-            </Badge>
+        <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2 className="text-xl leading-7 font-semibold tracking-tight text-balance">
+                {room.name}
+              </h2>
+              <Badge className="max-w-full" variant="outline">
+                <span className="truncate">
+                  {ROLE_LABELS[isHost ? "host" : "member"]}
+                </span>
+              </Badge>
+            </div>
+            <p className="text-muted-foreground text-sm tabular-nums">
+              {participants(view?.members.length ?? room.memberCount)}
+            </p>
           </div>
-          <p className="text-muted-foreground text-sm tabular-nums">
-            {participants(room.memberCount)}
-          </p>
+          <LeaveJam
+            isHost={isHost}
+            jamId={jamId}
+            members={view?.members}
+            selfId={room.member.id}
+          />
         </header>
       ) : (
         <RoomHeaderSkeleton />
       )}
+      {stream.status === "reconnecting" && !isLeaving ? (
+        <StreamLost onRetry={stream.resubscribe} stale={view !== undefined} />
+      ) : null}
+      {view?.leaseLost ? <LeaseLost onTakeOver={stream.resubscribe} /> : null}
       {viewer && !viewer.catalogue ? (
         <SpectatorNotice jamId={jamId} onRefused={recheck} />
       ) : null}
       <div className="grid items-start gap-4 lg:grid-cols-3">
-        <div className="min-w-0 lg:col-span-2">
-          <ViewerChecksProvider jamId={jamId} onMoved={recheck} viewer={viewer}>
-            <QueuePanel jamId={jamId} viewer={viewer} />
+        <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
+          <NowPlaying
+            jamId={jamId}
+            onRefused={recheck}
+            serverNow={serverNow}
+            view={view}
+            viewer={viewer}
+          />
+          <ViewerChecksProvider onMoved={recheck} viewer={viewer}>
+            <QueuePanel jamId={jamId} queue={view?.queue} viewer={viewer} />
           </ViewerChecksProvider>
         </div>
-        <Frame className="min-w-0" spacing="sm">
-          <FrameHeader>
-            <FrameTitle>
-              <h3>Invitation</h3>
-            </FrameTitle>
-          </FrameHeader>
-          <FramePanel>
-            {room ? (
-              <InvitePanel aside code={room.inviteCode}>
-                {viewer?.isHost ? (
-                  <RegenerateInvite
-                    jamId={jamId}
-                    onCodeChange={handleCodeChange}
-                    onRefused={recheck}
-                  />
-                ) : null}
-              </InvitePanel>
-            ) : (
-              <InviteSkeleton />
-            )}
-          </FramePanel>
-        </Frame>
+        <div className="flex min-w-0 flex-col gap-4">
+          <Participants jamId={jamId} selfId={room?.member.id} view={view} />
+          <Frame className="min-w-0" spacing="sm">
+            <FrameHeader>
+              <FrameTitle>
+                <h3>Invitation</h3>
+              </FrameTitle>
+            </FrameHeader>
+            <FramePanel>
+              {room ? (
+                <InvitePanel aside code={room.inviteCode}>
+                  {viewer?.canInvite ? (
+                    <RegenerateInvite
+                      jamId={jamId}
+                      onCodeChange={handleCodeChange}
+                      onRefused={recheck}
+                    />
+                  ) : null}
+                </InvitePanel>
+              ) : (
+                <InviteSkeleton />
+              )}
+            </FramePanel>
+          </Frame>
+        </div>
       </div>
+      <TrackAnnouncer listening={Boolean(viewer?.catalogue)} view={view} />
     </RoomColumn>
   );
 };

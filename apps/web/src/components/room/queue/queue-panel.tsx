@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { Button } from "@unisson/ui/components/button";
 import { Skeleton } from "@unisson/ui/components/skeleton";
 import { ListMusicIcon, PlusIcon } from "lucide-react";
@@ -13,7 +12,6 @@ import {
 
 import { tracks } from "@/components/jams/format";
 import { ListEmpty } from "@/components/jams/list-empty";
-import { LoadFailure } from "@/components/jams/load-failure";
 import {
   Frame,
   FrameDescription,
@@ -23,14 +21,11 @@ import {
 } from "@/components/reui/frame";
 import { TrackSearchDialog } from "@/components/room/search/track-search-dialog";
 import type { Viewer } from "@/components/room/viewer";
-import { scopeOf } from "@/components/room/viewer";
-import { useViewerChecks, ViewerMoved } from "@/components/room/viewer-checks";
 import type { PlusOutlineIconHandle } from "@/reui/icons/animated/outline/plus-outline";
 import { PlusOutlineIcon } from "@/reui/icons/animated/outline/plus-outline";
 
 import { HostQueue } from "./host-queue";
 import type { Queue } from "./queue-data";
-import { queueOptions } from "./queue-data";
 import { ReadOnlyQueue } from "./queue-list";
 
 const SKELETON_ROWS = ["first", "second", "third"] as const;
@@ -92,42 +87,20 @@ const QueueFrame = ({
 );
 
 interface QueueBodyProps {
-  readonly failed: boolean;
   readonly focusAfterRef: RefObject<HTMLElement | null>;
   readonly jamId: string;
   readonly onAdd: () => void;
-  readonly onRetry: () => void;
-  readonly queue: Queue | undefined;
-  readonly retrying: boolean;
-  /** Names the catalogue this copy of the queue was read for. */
-  readonly scope: string;
+  readonly queue: Queue;
   readonly viewer: Viewer;
 }
 
 const QueueBody = ({
-  failed,
   focusAfterRef,
   jamId,
   onAdd,
-  onRetry,
   queue,
-  retrying,
-  scope,
   viewer,
 }: QueueBodyProps) => {
-  if (failed) {
-    return (
-      <FramePanel>
-        <LoadFailure onRetry={onRetry} retrying={retrying}>
-          La file d'attente n'a pas pu être chargée.
-        </LoadFailure>
-      </FramePanel>
-    );
-  }
-  if (!queue) {
-    return <QueueSkeleton />;
-  }
-
   const listening = viewer.catalogue !== null;
 
   if (!queue.current && queue.upcoming.length === 0) {
@@ -136,7 +109,12 @@ const QueueBody = ({
         {listening ? (
           <ListEmpty
             action={
-              <Button className="max-w-full" onClick={onAdd} type="button">
+              <Button
+                className="max-w-full"
+                disabled={!viewer.canAdd}
+                onClick={onAdd}
+                type="button"
+              >
                 <PlusIcon aria-hidden="true" data-icon="inline-start" />
                 <span className="truncate">Ajouter un morceau</span>
               </Button>
@@ -155,12 +133,14 @@ const QueueBody = ({
     );
   }
 
-  return viewer.canEdit ? (
+  // A host who listens keeps their grips while the stream is asked again:
+  // they only stop answering until the server has confirmed the role.
+  return viewer.isHost && listening ? (
     <HostQueue
+      disabled={!viewer.canEdit}
       focusAfterRef={focusAfterRef}
       jamId={jamId}
       queue={queue}
-      scope={scope}
     />
   ) : (
     <ReadOnlyQueue listening={listening} queue={queue} />
@@ -174,6 +154,7 @@ interface ViewerQueueProps {
   readonly focusLostRef: RefObject<boolean>;
   readonly jamId: string;
   readonly onAdd: () => void;
+  readonly queue: Queue;
   readonly titleRef: RefObject<HTMLHeadingElement | null>;
   readonly viewer: Viewer;
 }
@@ -183,16 +164,15 @@ const ViewerQueue = ({
   focusLostRef,
   jamId,
   onAdd,
+  queue,
   titleRef,
   viewer,
 }: ViewerQueueProps) => {
-  const { catalogue } = viewer;
-  const checks = useViewerChecks();
-  const list = useQuery(queueOptions(jamId, catalogue, checks));
   const iconRef = useRef<PlusOutlineIconHandle | null>(null);
-  // The room takes this view down while it reads again who is looking. When
-  // that happens under a control that had the focus, the queue's title takes
-  // it once the queue is drawn again, instead of leaving it nowhere.
+  // The room takes this view down when the member's links change, until the
+  // queue of their new catalogue arrives. When that happens under a control
+  // that had the focus, the queue's title takes it once the queue is drawn
+  // again, instead of leaving it nowhere.
   useLayoutEffect(() => {
     if (focusLostRef.current && document.activeElement === document.body) {
       titleRef.current?.focus();
@@ -209,10 +189,6 @@ const ViewerQueue = ({
       );
     };
   }, [focusLostRef, titleRef]);
-  const { refetch } = list;
-  const handleRetry = useCallback(() => {
-    refetch();
-  }, [refetch]);
   const startIcon = useCallback(() => {
     iconRef.current?.startAnimation();
   }, []);
@@ -223,22 +199,13 @@ const ViewerQueue = ({
     onAdd();
   }, [addRef, onAdd]);
 
-  const queue = list.data;
-  const count = queue ? queue.upcoming.length + (queue.current ? 1 : 0) : 0;
-  // A read that has just found the viewer moved has not failed: the room is
-  // reading them again, and shows the queue that is theirs then. If the same
-  // viewer comes back, the read is not sent again on its own, and its failure
-  // shows here with a retry.
-  const isMoving =
-    list.error instanceof ViewerMoved && list.isFetchedAfterMount;
-  const isFailed = list.isError && !isMoving;
-
   return (
     <QueueFrame
       action={
-        catalogue ? (
+        viewer.catalogue ? (
           <Button
             className="max-w-full"
+            disabled={!viewer.canAdd}
             onClick={onAdd}
             onFocus={startIcon}
             onMouseEnter={startIcon}
@@ -255,18 +222,14 @@ const ViewerQueue = ({
           </Button>
         ) : null
       }
-      count={count}
+      count={queue.upcoming.length + (queue.current ? 1 : 0)}
       titleRef={titleRef}
     >
       <QueueBody
-        failed={isFailed}
         focusAfterRef={titleRef}
         jamId={jamId}
         onAdd={addFromEmpty}
-        onRetry={handleRetry}
         queue={queue}
-        retrying={list.isFetching}
-        scope={scopeOf(catalogue)}
         viewer={viewer}
       />
     </QueueFrame>
@@ -275,19 +238,21 @@ const ViewerQueue = ({
 
 export interface QueuePanelProps {
   readonly jamId: string;
+  /** In the viewer's own catalogue; unknown until the stream's first snapshot. */
+  readonly queue: Queue | undefined;
   /**
-   * Unknown until the jam and, for a member who listens, their links are read,
-   * and again whenever something casts doubt on them.
+   * Unknown until the stream's first snapshot and, for a member who listens,
+   * their links; and again whenever those links change.
    */
   readonly viewer: Viewer | undefined;
 }
 
 /**
- * The queue is read once the viewer is known: its rows are those of the
- * viewer's catalogue, and are kept under that catalogue's name. Without a
- * known viewer the panel offers nothing to act on.
+ * The queue is drawn once the viewer is known: its rows are those the server
+ * read in the viewer's catalogue. Without a known viewer the panel offers
+ * nothing to act on.
  */
-export const QueuePanel = ({ jamId, viewer }: QueuePanelProps) => {
+export const QueuePanel = ({ jamId, queue, viewer }: QueuePanelProps) => {
   // The kit draws the search dialog's title outside its popup, where it would
   // stay in the page as a heading once closed. So the dialog is mounted only
   // from its opening to the end of its closing animation. Its state is kept
@@ -332,12 +297,13 @@ export const QueuePanel = ({ jamId, viewer }: QueuePanelProps) => {
 
   return (
     <>
-      {viewer ? (
+      {viewer && queue ? (
         <ViewerQueue
           addRef={addRef}
           focusLostRef={focusLostRef}
           jamId={jamId}
           onAdd={openSearch}
+          queue={queue}
           titleRef={titleRef}
           viewer={viewer}
         />

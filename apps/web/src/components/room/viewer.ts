@@ -4,11 +4,24 @@ import type { AppRouter } from "@unisson/api/routers/index";
 import type { ProviderId } from "@/components/app-shell/provider-logo";
 import { SERVICES } from "@/components/providers/services";
 
-type Outputs = InferRouterOutputs<AppRouter>;
-type Membership = Pick<Outputs["jam"]["get"], "hostMemberId" | "member">;
-
 /** The member's links to the music services. */
-export type Links = Outputs["providers"]["status"];
+export type Links = InferRouterOutputs<AppRouter>["providers"]["status"];
+
+/** What the jam's stream last said of the member who is looking. */
+export interface Membership {
+  readonly hostMemberId: string | null;
+  /** Another stream of the member took over their player. */
+  readonly leaseLost: boolean;
+  /**
+   * Whether that is the server's latest word. It is not while the stream is
+   * being asked again, or while something has cast doubt on the viewer.
+   */
+  readonly live: boolean;
+  readonly member: {
+    readonly id: string;
+    readonly provider: ProviderId | null;
+  };
+}
 
 /**
  * Where a member's titles, covers and identifiers come from: one service and,
@@ -20,10 +33,20 @@ export interface Catalogue {
   readonly storefront: string;
 }
 
-/** What the room knows about the person looking at it. */
+/**
+ * What the room knows about the person looking at it. Who they are is read
+ * off the stream's last word, which may be a moment old. What they may do
+ * right now is granted only while that word is the server's latest.
+ */
 export interface Viewer {
+  /** May search their catalogue and add tracks. */
+  readonly canAdd: boolean;
+  /** May play, pause, skip and seek. */
+  readonly canControl: boolean;
   /** May move and remove tracks. */
   readonly canEdit: boolean;
+  /** May replace the jam's invitation. */
+  readonly canInvite: boolean;
   /**
    * The catalogue the member searches and adds from; `null` for a spectator,
    * who has no service to listen through.
@@ -36,9 +59,12 @@ export interface Viewer {
  * The catalogue the server reads for a member: the service chosen in the jam,
  * as long as its link stands, with its storefront on Apple Music.
  */
-const catalogueOf = (provider: ProviderId, links: Links): Catalogue | null => {
+export const catalogueOf = (
+  provider: ProviderId | null,
+  links: Links
+): Catalogue | null => {
   const service = SERVICES.find((entry) => entry.logo === provider);
-  if (!(service && links[service.id].linked)) {
+  if (!(provider && service && links[service.id].linked)) {
     return null;
   }
   if (provider !== "apple_music") {
@@ -50,24 +76,32 @@ const catalogueOf = (provider: ProviderId, links: Links): Catalogue | null => {
 };
 
 /**
- * The one place that says what a member may do to the queue. Adding takes a
- * catalogue to search. Moving and removing take the host, and a catalogue as
- * well: a spectator only reads the queue, even as the host.
+ * The one place that says what a member may do in the room, as the server
+ * would answer. The invitation takes the host. So does the transport, on the
+ * stream that still holds the member's player. Adding takes a catalogue to
+ * search. Moving and removing take the host, and a catalogue as well: a
+ * spectator only reads the queue, even as the host.
  *
  * `undefined` while a member who chose a service waits for their links.
  */
 export const viewerOf = (
-  { hostMemberId, member }: Membership,
+  { hostMemberId, leaseLost, live, member }: Membership,
   links: Links | undefined
 ): Viewer | undefined => {
-  const { provider } = member;
-  const isKnown = provider === null || links !== undefined;
-  const catalogue = provider && links ? catalogueOf(provider, links) : null;
+  if (member.provider !== null && links === undefined) {
+    return;
+  }
+  const catalogue = links ? catalogueOf(member.provider, links) : null;
   const isHost = member.id === hostMemberId;
 
-  return isKnown
-    ? { canEdit: isHost && catalogue !== null, catalogue, isHost }
-    : undefined;
+  return {
+    canAdd: live && catalogue !== null,
+    canControl: live && isHost && !leaseLost,
+    canEdit: live && isHost && catalogue !== null,
+    canInvite: live && isHost,
+    catalogue,
+    isHost,
+  };
 };
 
 /**
@@ -82,9 +116,9 @@ export const linkFacts = (links: Links): string =>
   ].join("|");
 
 /**
- * Names a catalogue. Every copy of the queue and of a search is filed under
- * the catalogue it was read for, so a member who changes service or storefront
- * is never handed the previous one's titles, covers or identifiers.
+ * Names a catalogue. Every answer to a search is filed under the catalogue it
+ * was asked of, so a member who changes service or storefront is never handed
+ * the previous one's titles, covers or identifiers.
  */
 export const scopeOf = (catalogue: Catalogue | null): string =>
   catalogue ? `${catalogue.provider}:${catalogue.storefront}` : "spectator";

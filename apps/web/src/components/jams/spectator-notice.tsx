@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@unisson/ui/components/button";
 import { Skeleton } from "@unisson/ui/components/skeleton";
@@ -8,6 +8,7 @@ import { HeadphonesIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback } from "react";
 
+import { LINKS_QUERY } from "@/components/providers/links-query";
 import { SERVICES } from "@/components/providers/services";
 import {
   Alert,
@@ -19,12 +20,7 @@ import { REVEAL } from "@/lib/reveal";
 import { orpc } from "@/utils/orpc";
 
 import { LoadFailure } from "./load-failure";
-import {
-  failureCause,
-  hasCode,
-  INLINE_ERROR,
-  retryUnlessRefused,
-} from "./request";
+import { failureCause, hasCode } from "./request";
 
 interface NoticeFrameProps {
   readonly action: ReactNode;
@@ -62,24 +58,15 @@ export interface SpectatorNoticeProps {
 }
 
 export const SpectatorNotice = ({ jamId, onRefused }: SpectatorNoticeProps) => {
-  const queryClient = useQueryClient();
-  const status = useQuery(
-    orpc.providers.status.queryOptions({
-      meta: INLINE_ERROR,
-      retry: retryUnlessRefused,
-    })
-  );
+  const status = useQuery(LINKS_QUERY);
+  // Once the server has taken the choice, the jam's stream tells the room: the
+  // notice goes when the member is seen listening.
   const listen = useMutation(
     orpc.jam.setProvider.mutationOptions({
       onError: (failure) => {
         if (hasCode(failure, "BAD_REQUEST", "FORBIDDEN")) {
           onRefused();
         }
-      },
-      onSuccess: () => {
-        queryClient.invalidateQueries({
-          queryKey: orpc.jam.get.queryKey({ input: { jamId } }),
-        });
       },
     })
   );
