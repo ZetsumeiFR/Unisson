@@ -122,6 +122,8 @@ test("waits on YTMDesktop 429 and caps attempts at five per minute", async () =>
 
 const fixture = (revoke: boolean) => {
   const session = crypto.randomUUID();
+  const sessionId = crypto.randomUUID();
+  const revoked: unknown[] = [];
   const companion = crypto.randomUUID();
   const store = new Map<string, string>();
   const statuses: Status[] = [];
@@ -150,7 +152,7 @@ const fixture = (revoke: boolean) => {
     },
     server: {
       origin,
-      send: (req) => {
+      send: async (req) => {
         const path = new URL(req.url).pathname;
         if (path.endsWith("/code")) {
           return Promise.resolve(Response.json(codes()));
@@ -161,6 +163,13 @@ const fixture = (revoke: boolean) => {
         calls.push(path);
         if (req.headers.get("authorization") !== `Bearer ${session}`) {
           throw new Error("Missing bearer");
+        }
+        if (path.endsWith("/register")) {
+          return Response.json({ json: { sessionId } });
+        }
+        if (path.endsWith("/revoke")) {
+          revoked.push(await req.json());
+          return Response.json({ json: { sessionId } });
         }
         if (path.endsWith("/subscribe")) {
           if (revoke) {
@@ -190,13 +199,24 @@ const fixture = (revoke: boolean) => {
     store,
     statuses,
     expired: expired.promise,
+    revoked,
+    sessionId,
     session,
     companion,
   };
 };
 
 test("registers after both approvals, marks linked, then unlinks and clears both tokens", async () => {
-  const { agent, calls, store, statuses, session, companion } = fixture(false);
+  const {
+    agent,
+    calls,
+    store,
+    statuses,
+    session,
+    companion,
+    revoked,
+    sessionId,
+  } = fixture(false);
   await agent.run("pair");
   expect(store.get("unisson.token")).toBe(session);
   expect(store.get("ytmd.token")).toBe(companion);
@@ -209,8 +229,9 @@ test("registers after both approvals, marks linked, then unlinks and clears both
     "/rpc/devices/register",
     "/rpc/providers/youtube/markLinked",
     "/rpc/me/playback/subscribe",
-    "/rpc/providers/youtube/unlink",
+    "/rpc/devices/revoke",
   ]);
+  expect(revoked).toEqual([{ json: { sessionId } }]);
   expect(store.size).toBe(0);
 });
 

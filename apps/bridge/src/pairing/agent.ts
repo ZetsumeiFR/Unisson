@@ -12,6 +12,16 @@ import { createCompanionPairing } from "./ytmdesktop";
 
 const SESSION = "unisson.token";
 const COMPANION = "ytmd.token";
+type Action = "restore" | "pair" | "unlink";
+
+const failureMessage = (action: Action, error: unknown) => {
+  if (action === "unlink") {
+    return "Impossible de délier ce PC. Vérifie la connexion à Unisson, puis réessaie avec « Délier ».";
+  }
+  return error instanceof PairingError
+    ? error.message
+    : "Connexion impossible. Vérifie Unisson et les autorisations du serveur Companion, puis réessaie.";
+};
 
 export interface Status {
   busy: boolean;
@@ -55,6 +65,7 @@ export const createAgent = (options: Options) => {
   );
   let status = initial;
   let session: AbortController | undefined;
+  let device: { sessionId: string } | undefined;
 
   const update = (patch: Partial<Status>) => {
     status = { ...status, ...patch };
@@ -64,6 +75,7 @@ export const createAgent = (options: Options) => {
   const clear = async (expired: boolean) => {
     session?.abort();
     session = undefined;
+    device = undefined;
     await store.delete(SESSION);
     await store.delete(COMPANION);
     await store.save();
@@ -107,8 +119,6 @@ export const createAgent = (options: Options) => {
     return true;
   };
 
-  type Action = "restore" | "pair" | "unlink";
-
   const connect = async (action: Action) => {
     let token = await store.get(SESSION);
     if (!token && action !== "pair") {
@@ -131,7 +141,10 @@ export const createAgent = (options: Options) => {
       }
     });
     if (action === "unlink") {
-      await client.providers.youtube.unlink();
+      // On restart we have the bearer but no ID. register upserts by authenticated
+      // session, so it recovers our ID even when two PCs share a name.
+      device ??= await client.devices.register({ name: deviceName });
+      await client.devices.revoke(device);
       await clear(false);
       return;
     }
@@ -145,7 +158,7 @@ export const createAgent = (options: Options) => {
     }
     update({ ytmd: "Connecté", message: "Enregistrement du PC…" });
     if (action === "pair") {
-      await client.devices.register({ name: deviceName });
+      device = await client.devices.register({ name: deviceName });
       await client.providers.youtube.markLinked({ deviceName });
     } else if (!youtube.linked) {
       throw new PairingError("Relance l’appairage pour lier YouTube Music.");
@@ -171,10 +184,7 @@ export const createAgent = (options: Options) => {
       update({
         linked: false,
         ytmd: status.ytmd === "En attente" ? "Introuvable" : status.ytmd,
-        message:
-          error instanceof PairingError
-            ? error.message
-            : "Connexion impossible. Vérifie Unisson et les autorisations du serveur Companion, puis réessaie.",
+        message: failureMessage(action, error),
       });
     } finally {
       update({ busy: false });
