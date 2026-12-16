@@ -205,6 +205,139 @@ const transient = [
   { event: "stalled", state: 9 },
 ];
 
+const hostPause = {
+  ...playback,
+  status: "paused",
+  playbackRev: 2,
+  anchorPositionMs: 15_250,
+  anchorServerTimeMs: 24_250,
+} as const;
+
+const afterCorrections = async (state: number) => {
+  const { player, start, stream, clock, network, reports } = await room();
+  const transition = (next: number) => {
+    player.playbackState = next;
+    player.emit("playbackStateDidChange");
+  };
+  await start();
+  const seek = player.seekToTime.bind(player);
+  const corrections: number[] = [];
+  player.seekToTime = async (seconds) => {
+    corrections.push(clock.now());
+    transition(6);
+    await seek(seconds);
+    transition(2);
+  };
+
+  // Two two-second stalls create real same-sign drift. Deliver each armed
+  // deadline on the same local clock, without touching follower memory.
+  const changes = new Map([
+    [3500, 8],
+    [5500, 2],
+    [9500, 8],
+    [11_500, 2],
+    [14_000, state],
+  ]);
+  let scheduled = 0;
+  const advance = async (until: number): Promise<void> => {
+    if (clock.now() >= until) {
+      return;
+    }
+    for (const wait of network.waits.slice(scheduled)) {
+      if (!wait.signal.aborted) {
+        clock.schedule(clock.now() + wait.ms, wait.resolve);
+      }
+    }
+    scheduled = network.waits.length;
+    if (player.playbackState === 2) {
+      player.currentPlaybackTime += 0.25;
+    }
+    clock.advanceTo(clock.now() + 250);
+    const change = changes.get(clock.now());
+    if (change !== undefined) {
+      transition(change);
+    }
+    player.emit("playbackTimeDidChange");
+    await settled();
+    return advance(until);
+  };
+  await advance(14_250);
+  const pause = async () => {
+    stream.push(commit(6, { playback: hostPause, upsertMembers: members }));
+    await settled();
+  };
+  return { advance, corrections, pause, player, reports, stream, transition };
+};
+
+test.each(transient)(
+  "host pause during $event after two drift corrections survives recovery",
+  async ({ state }) => {
+    const { advance, corrections, pause, player, reports, transition } =
+      await afterCorrections(state);
+    expect(corrections).toEqual([6250, 12_250]);
+    await pause();
+    expect(player.playbackState).toBe(4);
+    await advance(14_500);
+    if (player.nowPlayingItem && player.playbackState !== 3) {
+      transition(2);
+    }
+    await advance(30_000);
+    expect(player.playbackState).toBe(4);
+    expect(player.calls.slice(5)).toEqual(["stop"]);
+    expect(reports.some(({ sync }) => sync === "blocked")).toBe(false);
+  }
+);
+
+test("host resume after a stop requeues at the room position during cooldown", async () => {
+  const { advance, pause, player, stream } = await afterCorrections(8);
+  await pause();
+  expect(player.nowPlayingItem).toBeNull();
+  await advance(14_500);
+  stream.push(
+    commit(7, {
+      playback: {
+        ...hostPause,
+        status: "playing",
+        playbackRev: 3,
+        anchorServerTimeMs: 24_500,
+      },
+      upsertMembers: members,
+    })
+  );
+  await settled();
+  const position = player.currentPlaybackTime;
+  expect(position).toBeGreaterThanOrEqual(15.25);
+  expect(position).toBeLessThanOrEqual(15.35);
+  expect(player.calls.slice(5)).toEqual([
+    "stop",
+    { song: "123", startTime: position },
+    position,
+    "play",
+  ]);
+  expect(player.playbackState).toBe(2);
+});
+
+test("host pause verifies an ineffective stop before the next clock tick", async () => {
+  const { pause, player } = await afterCorrections(8);
+  const stop = player.stop.bind(player);
+  player.stop = () => {
+    player.stop = stop;
+    player.playbackState = 2;
+    return Promise.resolve();
+  };
+  await pause();
+  expect(player.playbackState).toBe(4);
+  expect(player.nowPlayingItem).toBeNull();
+});
+
+test("host pause leaves a foreign buffering recording untouched", async () => {
+  const { pause, player } = await afterCorrections(8);
+  player.nowPlayingItem = { id: "other" };
+  await pause();
+  expect(player.calls).toHaveLength(5);
+  expect(player.nowPlayingItem.id).toBe("other");
+});
+
 test.each(transient)(
   "LEASE_LOST during $event prevents media recovery",
   async ({ state }) => {

@@ -47,11 +47,11 @@ export const waitForRelease = (player: ApplePlayer) => releases.get(player);
 const stopOwned = async (
   player: ApplePlayer,
   id: string,
-  attempts: number,
-  allowPause: boolean
+  attempt = 1
 ): Promise<void> => {
+  const before = phases[player.playbackState];
   try {
-    if (allowPause) {
+    if (attempt === 1 && (before === "playing" || before === "paused")) {
       await player.pause();
     } else {
       await player.stop();
@@ -67,8 +67,8 @@ const stopOwned = async (
   ) {
     return;
   }
-  if (attempts > 1) {
-    return stopOwned(player, id, attempts - 1, false);
+  if (attempt < 3) {
+    return stopOwned(player, id, attempt + 1);
   }
   throw new Error("MusicKit did not stop owned playback");
 };
@@ -86,10 +86,12 @@ export const createAppleAdapter = (
   let pausing = false;
   const active = () => !disposed && holdsLease();
 
-  const pause = async () => {
+  const pause = async (id: string) => {
     pausing = true;
     try {
-      await player.pause();
+      // Verify within this transport command: a later correction may be
+      // blocked by the drift budget. A resume always replaces the queue.
+      await stopOwned(player, id);
     } finally {
       pausing = false;
     }
@@ -113,7 +115,7 @@ export const createAppleAdapter = (
       if (!lateLaunch && (phase === "paused" || phase === "ended")) {
         return;
       }
-      await stopOwned(player, id, 3, phase === "playing" || phase === "paused");
+      await stopOwned(player, id);
     };
     // Stop audible playback now, even inside the correction cooldown. A
     // pending queue, play or seek can still take effect after revocation.
@@ -168,10 +170,10 @@ export const createAppleAdapter = (
     };
   };
 
-  const guarded = (command: () => Promise<void>) =>
+  const guarded = (command: (id: string) => Promise<void>) =>
     enqueue(async () => {
       if (expected && player.nowPlayingItem?.id === expected) {
-        await command();
+        await command(expected);
       }
     });
 
