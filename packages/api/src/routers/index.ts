@@ -5,6 +5,7 @@ import { createMatching } from "../jam/queue-store";
 import { createResolver } from "../jam/track-resolver";
 import { createCatalogRouter } from "./catalog";
 import { configRouter } from "./config";
+import { devicesRouter } from "./devices";
 import { clockRouter, jamRouter } from "./jam";
 import { providersRouter } from "./providers";
 import { createQueueRouter } from "./queue";
@@ -15,6 +16,7 @@ export const createAppRouter = (resolver = createResolver()) => {
     catalog: createCatalogRouter(resolver),
     clock: clockRouter,
     config: configRouter,
+    devices: devicesRouter,
     jam: {
       ...jamRouter,
       join: jamRouter.join.use(async ({ context, next }) => {

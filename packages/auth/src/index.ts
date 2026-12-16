@@ -2,6 +2,8 @@ import { drizzleAdapter } from "@better-auth/drizzle-adapter/relations-v2";
 import type { Database } from "@unisson/db";
 import * as schema from "@unisson/db/schema/auth";
 import { betterAuth } from "better-auth";
+import { bearer } from "better-auth/plugins/bearer";
+import { deviceAuthorization } from "better-auth/plugins/device-authorization";
 
 export interface AuthConfig {
   BETTER_AUTH_SECRET: string;
@@ -110,7 +112,14 @@ export function createAuth(
         httpOnly: true,
       },
     },
-    plugins: [],
+    plugins: [
+      bearer(),
+      deviceAuthorization({
+        expiresIn: "10m",
+        validateClient: (id) => id === "unisson-bridge",
+        verificationUri: new URL("/appairage", env.CORS_ORIGIN).href,
+      }),
+    ],
   });
 }
 

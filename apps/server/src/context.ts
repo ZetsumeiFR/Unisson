@@ -13,6 +13,9 @@ export async function createContext({
     headers: context.req.raw.headers,
   });
   return {
+    bearerSession:
+      session !== null &&
+      context.req.header("authorization") === `Bearer ${session.session.token}`,
     db,
     runtime,
     services,

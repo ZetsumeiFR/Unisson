@@ -14,6 +14,7 @@
     "@better-auth/drizzle-adapter": "1.7.30",
     "@unisson/db": "workspace:*",
     "better-auth": "catalog:",
+    "better-call": "1.4.6",
     "drizzle-orm": "catalog:",
     "zod": "catalog:"
   },

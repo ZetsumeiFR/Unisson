@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { Button } from "@unisson/ui/components/button";
 import { CardContent, CardFooter } from "@unisson/ui/components/card";
 import {
@@ -168,14 +169,14 @@ export const ChooseStep = ({
 const CONNECT_DESCRIPTIONS: Record<ServiceId, string> = {
   apple: "Autorise Unisson à piloter la lecture sur Apple Music.",
   spotify: "Autorise Unisson à piloter la lecture sur Spotify.",
-  youtube: "L'appairage de l'agent Windows n'est pas encore disponible.",
+  youtube:
+    "Ouvre Unisson Bridge dans la zone de notification de Windows. Lance l’appairage, puis saisis le code affiché sur ton PC. Tu n’as besoin de le faire qu’une fois.",
 };
 
 export interface ConnectStepProps {
   readonly busy: boolean;
   readonly notice: ReactNode;
-  /** Absent while the service cannot be linked yet. */
-  readonly onConnect?: () => void;
+  readonly onConnect: (() => void) | "/appairage";
   readonly onSkip: () => void;
   readonly retry?: boolean;
   readonly service: Service;
@@ -192,6 +193,10 @@ export const ConnectStep = ({
   verifying,
 }: ConnectStepProps) => {
   const iconRef = useRef<RingsLinkedIconHandle | null>(null);
+  const action =
+    typeof onConnect === "string"
+      ? { nativeButton: false, render: <Link to={onConnect} /> }
+      : { onClick: onConnect, type: "button" as const };
   const handleMouseEnter = useCallback(
     () => iconRef.current?.startAnimation(),
     []
@@ -226,15 +231,21 @@ export const ConnectStep = ({
             )}
           </ItemContent>
         </Item>
+        {service.id === "youtube" ? (
+          <p className="text-muted-foreground text-sm">
+            Pas encore d’agent ? Le programme d’installation Windows et son
+            guide seront bientôt disponibles. Tu peux choisir « Plus tard » et
+            revenir dans Appairage.
+          </p>
+        ) : null}
       </CardContent>
       <CardFooter className="flex-col gap-2">
         <Button
           className="w-full"
-          disabled={busy || !onConnect}
-          onClick={onConnect}
+          disabled={busy}
+          {...action}
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
-          type="button"
         >
           {busy ? (
             <Spinner aria-hidden="true" data-icon="inline-start" />
