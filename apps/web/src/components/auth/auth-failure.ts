@@ -7,6 +7,7 @@ const TOO_MANY_REQUESTS = 429;
 
 const CAUSES: Record<string, string> = {
   INVALID_EMAIL_OR_PASSWORD: "Email ou mot de passe incorrect.",
+  INVALID_PASSWORD: "Mot de passe incorrect.",
   USER_ALREADY_EXISTS: "Un compte existe déjà avec cet email.",
   USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL:
     "Un compte existe déjà avec cet email.",

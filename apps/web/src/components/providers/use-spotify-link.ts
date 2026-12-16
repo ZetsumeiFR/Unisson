@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
+import { z } from "zod";
 
 import { authClient } from "@/lib/auth-client";
 import { client, orpc } from "@/utils/orpc";
@@ -10,15 +11,28 @@ import { linkFailure, START_FAILURE, verifyFailure } from "./provider-failure";
 const VERIFY_KEY = ["providers", "verifySpotify"] as const;
 const VERIFY_DEADLINE_MS = 15_000;
 
+const outcome = z.literal("spotify").optional().catch(undefined);
+
+/**
+ * What Better Auth adds to the page it returns to after Spotify: one of the
+ * two outcomes, plus `error` when the link failed.
+ */
+export const spotifyReturnSearch = {
+  error: z.string().optional().catch(undefined),
+  linked: outcome,
+  linkError: outcome,
+};
+
 const callbackUrl = (
-  outcome: "linked" | "linkError",
+  page: SpotifyLinkOptions["page"],
+  result: "linked" | "linkError",
   redirect: string | undefined
 ): string => {
-  const params = new URLSearchParams({ [outcome]: "spotify" });
+  const params = new URLSearchParams({ [result]: "spotify" });
   if (redirect) {
     params.set("redirect", redirect);
   }
-  return `/onboarding?${params}`;
+  return `${page}?${params}`;
 };
 
 export interface SpotifyLinkOptions {
@@ -27,6 +41,8 @@ export interface SpotifyLinkOptions {
   readonly callbackError: string | undefined;
   readonly linked: boolean | undefined;
   readonly linkRefused: boolean;
+  /** The page that starts the link and takes Spotify's return. */
+  readonly page: "/onboarding" | "/reglages";
   readonly redirect: string | undefined;
   readonly returned: boolean;
   readonly statusFetching: boolean;
@@ -37,6 +53,7 @@ export const useSpotifyLink = ({
   callbackError,
   linkRefused,
   linked,
+  page,
   redirect,
   returned,
   statusFetching,
@@ -89,8 +106,8 @@ export const useSpotifyLink = ({
     let leaving = false;
     try {
       const { error } = await authClient.linkSocial({
-        callbackURL: callbackUrl("linked", redirect),
-        errorCallbackURL: callbackUrl("linkError", redirect),
+        callbackURL: callbackUrl(page, "linked", redirect),
+        errorCallbackURL: callbackUrl(page, "linkError", redirect),
         provider: "spotify",
       });
       leaving = !error;
@@ -102,7 +119,7 @@ export const useSpotifyLink = ({
       setStartFailed(true);
       setStarting(false);
     }
-  }, [redirect]);
+  }, [page, redirect]);
 
   const reset = useCallback(() => {
     setStartFailed(false);

@@ -17,3 +17,7 @@ export const redirectTarget = z
   .refine(isSameOriginPath)
   .optional()
   .catch(undefined);
+
+/** The page a validated target opens, without its search or hash. */
+export const targetPathname = (target: string): string =>
+  new URL(target, BASE).pathname;

@@ -15,6 +15,7 @@ function Tabs({
       )}
       data-orientation={orientation}
       data-slot="tabs"
+      orientation={orientation}
       {...props}
     />
   );
