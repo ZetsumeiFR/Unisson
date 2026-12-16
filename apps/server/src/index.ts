@@ -3,7 +3,6 @@ import { OpenAPIReferencePlugin } from "@orpc/openapi/plugins";
 import { onError } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
-import { appRouter } from "@unisson/api/routers/index";
 import { withPeerAddress } from "@unisson/auth";
 import type { Server } from "bun";
 import { Hono } from "hono";
@@ -12,7 +11,9 @@ import { logger } from "hono/logger";
 
 import { createContext } from "./context";
 import { desktopOrigins, ENV } from "./env.server";
-import { auth } from "./services";
+import { appRouter, auth, runtime } from "./services";
+
+await runtime.rehydrate();
 
 // Bun passes its server as the fetch env, which exposes the socket peer.
 const app = new Hono<{ Bindings: Server<undefined> }>();

@@ -2,6 +2,7 @@ import type { Session } from "@unisson/auth";
 import type { Database } from "@unisson/db";
 
 import type { Context } from "../context";
+import { createJamRuntime } from "../jam/runtime";
 
 const SESSION_TTL_MS = 3_600_000;
 
@@ -34,10 +35,17 @@ export const testSession = (userId: string): Session => {
 export const testContext = ({
   db,
   userId,
+  runtime = createJamRuntime({
+    db,
+    clock: Date,
+    scheduler: { setTimeout, clearTimeout },
+  }),
 }: {
   db: Database;
   userId?: string;
+  runtime?: Context["runtime"];
 }): Context => ({
   db,
+  runtime,
   session: userId ? testSession(userId) : null,
 });

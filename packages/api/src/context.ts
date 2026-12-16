@@ -1,6 +1,7 @@
 import type { Session } from "@unisson/auth";
 import type { Database } from "@unisson/db";
 
+import type { JamRuntime } from "./jam/runtime";
 import type { AppleCredentials } from "./providers/apple-token";
 
 export interface Services {
@@ -17,6 +18,7 @@ export interface Services {
 
 export interface Context {
   db: Database;
+  runtime: JamRuntime;
   services?: Services;
   session: Session | null;
 }

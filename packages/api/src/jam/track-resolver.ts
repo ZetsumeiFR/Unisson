@@ -425,30 +425,40 @@ export const createResolver = ({
     const refreshJamIds = new Set<string>();
     const changedPairs = new Set<string>();
     const changedTracks = new Set<string>();
+    let revisit = 0;
+    const collect = (changes: MatchChange[], index: number) => {
+      for (const change of changes) {
+        changedPairs.add(pairKey(change));
+        changedTracks.add(change.trackId);
+        if (change.refresh) {
+          refreshJamIds.add(change.jamId);
+          if (change.trackId === targetId) {
+            revisit = index;
+          }
+        }
+      }
+    };
     // A previous need may have recovered an ISRC or merged this recording.
-    const resolveNext = async (index: number): Promise<void> => {
+    const resolveNext = async (index: number, limit: number): Promise<void> => {
       const need = needs[index];
-      if (!need) {
+      if (!need || index >= limit) {
         return;
       }
       try {
         const result = await sharedNeed(db, jamId, targetId, need);
         targetId = result.id;
-        for (const change of result.changes) {
-          changedPairs.add(pairKey(change));
-          changedTracks.add(change.trackId);
-          if (change.refresh) {
-            refreshJamIds.add(change.jamId);
-          }
-        }
+        collect(result.changes, index);
       } catch (error) {
         if (!(error instanceof ObsoleteMatch)) {
           console.error("Track matching failed", jamId, targetId);
         }
       }
-      return resolveNext(index + 1);
+      return resolveNext(index + 1, limit);
     };
-    await resolveNext(0);
+    await resolveNext(0, needs.length);
+    // Recovering a missing ISRC reopens earlier text misses. Finish those
+    // newly possible exact lookups before notifying any affected room.
+    await resolveNext(0, revisit);
     const live = await affectedRooms(db, [...changedTracks]);
     await publish(live.filter((change) => changedPairs.has(pairKey(change))));
     return refreshJamIds;

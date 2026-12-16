@@ -1,17 +1,18 @@
-import { ORPCError } from "@orpc/server";
+import { eventIterator, ORPCError } from "@orpc/server";
 import { provider } from "@unisson/db/schema/unisson";
+import {
+  ClockPong,
+  ServerEvent,
+  SyncReport,
+  TransportCommand,
+} from "@unisson/sync/protocol";
 import { z } from "zod";
 
 import { protectedProcedure, publicProcedure } from "../index";
 import {
-  createJam,
-  endJam,
-  getJam,
-  joinJam,
-  leaveJam,
+  inviteJamId,
   listMine,
   previewInvite,
-  regenerateInvite,
   setProvider,
 } from "../jam/jam-store";
 
@@ -27,11 +28,55 @@ const inviteCode = (code: string) => {
   return code;
 };
 
+export const clockRouter = {
+  ping: publicProcedure
+    .input(z.object({ t0: z.number() }))
+    .output(ClockPong.unwrap().safeExtend({ t0: z.number() }))
+    .handler(({ context, input }) => {
+      const t1 = context.runtime.now();
+      return { t0: input.t0, t1, t2: context.runtime.now() };
+    }),
+};
+
 export const jamRouter = {
+  subscribe: protectedProcedure
+    .input(byId)
+    .output(eventIterator(ServerEvent))
+    .handler(({ context, input, signal }) =>
+      context.runtime.subscribe(
+        input.jamId,
+        context.session.user.id,
+        context.session.session.id,
+        signal
+      )
+    ),
+  command: protectedProcedure
+    .input(TransportCommand)
+    .handler(({ context, input }) =>
+      context.runtime.command(
+        context.session.user.id,
+        context.session.session.id,
+        input
+      )
+    ),
+  report: protectedProcedure
+    .input(SyncReport)
+    .handler(({ context, input }) =>
+      context.runtime.report(
+        context.session.user.id,
+        context.session.session.id,
+        input
+      )
+    ),
+  rejoin: protectedProcedure
+    .input(byId)
+    .handler(({ context, input }) =>
+      context.runtime.rejoin(context.session.user.id, input.jamId)
+    ),
   create: protectedProcedure
     .input(z.object({ name: z.string().trim().min(1).max(60) }))
     .handler(({ context, input }) =>
-      createJam(context.db, context.session.user.id, input.name)
+      context.runtime.create(context.session.user.id, input.name)
     ),
 
   listMine: protectedProcedure.handler(({ context }) =>
@@ -41,7 +86,7 @@ export const jamRouter = {
   get: protectedProcedure
     .input(byId)
     .handler(({ context, input }) =>
-      getJam(context.db, context.session.user.id, input.jamId)
+      context.runtime.get(input.jamId, context.session.user.id)
     ),
 
   previewInvite: publicProcedure
@@ -52,41 +97,42 @@ export const jamRouter = {
 
   join: protectedProcedure
     .input(byCode.extend({ provider: providerName.optional() }))
-    .handler(({ context, input }) =>
-      joinJam(
-        context.db,
+    .handler(async ({ context, input }) => {
+      const id = await inviteJamId(context.db, inviteCode(input.code));
+      return context.runtime.join(
+        id,
         context.session.user.id,
-        inviteCode(input.code),
+        input.code,
         input.provider
-      )
-    ),
+      );
+    }),
 
   setProvider: protectedProcedure
     .input(byId.extend({ provider: providerName.nullable() }))
     .handler(({ context, input }) =>
-      setProvider(
-        context.db,
-        context.session.user.id,
+      context.runtime.mutate(
         input.jamId,
-        input.provider
+        { userId: context.session.user.id, hostOnly: false },
+        (tx) =>
+          setProvider(tx, context.session.user.id, input.jamId, input.provider)
       )
     ),
 
   leave: protectedProcedure
     .input(byId)
     .handler(({ context, input }) =>
-      leaveJam(context.db, context.session.user.id, input.jamId)
+      context.runtime.leave(input.jamId, context.session.user.id)
     ),
 
   end: protectedProcedure
     .input(byId)
     .handler(({ context, input }) =>
-      endJam(context.db, context.session.user.id, input.jamId)
+      context.runtime.end(input.jamId, context.session.user.id)
     ),
 
   regenerateInvite: protectedProcedure
     .input(byId)
     .handler(({ context, input }) =>
-      regenerateInvite(context.db, context.session.user.id, input.jamId)
+      context.runtime.regenerateInvite(input.jamId, context.session.user.id)
     ),
 };

@@ -68,7 +68,7 @@ export const createTestDb = async (): Promise<Database> => {
   return db;
 };
 
-const assertTestDatabase = async (db: Database) => {
+export const assertTestDatabase = async (db: Database) => {
   const { rows } = await db.execute<{ name: string }>(
     sql`SELECT current_database() AS name`
   );

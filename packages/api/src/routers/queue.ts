@@ -1,6 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import { provider } from "@unisson/db/schema/unisson";
 import { z } from "zod";
+import type { Context } from "../context";
 import { protectedProcedure } from "../index";
 import type { createMatching } from "../jam/queue-store";
 import { changeQueue, listQueue, memberCatalog } from "../jam/queue-store";
@@ -19,9 +20,18 @@ export const createQueueRouter = (
   resolver: Resolver,
   schedule: ReturnType<typeof createMatching>["schedule"]
 ) => {
-  const mutate = async (...args: Parameters<typeof changeQueue>) => {
-    const { changes, ...result } = await changeQueue(...args);
-    schedule(args[0], args[1], changes);
+  const mutate = async (
+    { db, runtime }: Context,
+    jamId: string,
+    userId: string,
+    change: Parameters<typeof changeQueue>[3]
+  ) => {
+    const { changes, ...result } = await runtime.mutate(
+      jamId,
+      { userId, hostOnly: change.kind !== "add" },
+      (tx) => changeQueue(tx, jamId, userId, change)
+    );
+    schedule(db, jamId, changes);
     return result;
   };
   return {
@@ -42,7 +52,7 @@ export const createQueueRouter = (
           need,
           input.source.id
         );
-        return mutate(context.db, input.jamId, userId, {
+        return mutate(context, input.jamId, userId, {
           kind: "add",
           need,
           saveRecording,
@@ -50,7 +60,7 @@ export const createQueueRouter = (
         });
       }),
     remove: protectedProcedure.input(edit).handler(({ context, input }) =>
-      mutate(context.db, input.jamId, context.session.user.id, {
+      mutate(context, input.jamId, context.session.user.id, {
         kind: "remove",
         ...input,
       })
@@ -58,7 +68,7 @@ export const createQueueRouter = (
     move: protectedProcedure
       .input(edit.extend({ beforeId: id.nullable() }))
       .handler(({ context, input }) =>
-        mutate(context.db, input.jamId, context.session.user.id, {
+        mutate(context, input.jamId, context.session.user.id, {
           kind: "move",
           ...input,
         })

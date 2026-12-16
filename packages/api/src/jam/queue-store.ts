@@ -78,9 +78,9 @@ const version = async (tx: Tx, jamId: string, mode: "share" | "update") => {
   return playback.queueVersion;
 };
 
-const occurrence = (row: typeof queueItem.$inferSelect): Item => ({
+export const occurrence = (row: typeof queueItem.$inferSelect): Item => ({
   id: row.id,
-  addedByMemberId: row.addedByMemberId ?? "",
+  addedByMemberId: row.addedByMemberId ?? "deleted",
   trackId: row.trackId,
   canonicalDurationMs: row.canonicalDurationMs,
 });
@@ -222,7 +222,7 @@ const persist = async (
 };
 
 export const changeQueue = (
-  db: Database,
+  db: Database | Tx,
   jamId: string,
   userId: string,
   change: Change

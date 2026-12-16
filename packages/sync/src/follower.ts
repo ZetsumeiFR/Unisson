@@ -378,6 +378,24 @@ interface Decision {
   readonly wakeAtMs: number | null;
 }
 
+// Project a follower decision to the durable member state. Like prepare(),
+// only explicit rejoin resets a diverged listener, never a later observation.
+export const projectFollow = (
+  follow: Member["follow"],
+  input: Pick<Decision, "sync"> | { readonly rejoin: true }
+): Pick<Member, "follow" | "sync"> | null => {
+  if ("rejoin" in input) {
+    return follow === "diverged" ? { follow: "on", sync: "syncing" } : null;
+  }
+  if (follow !== "on") {
+    return null;
+  }
+  return {
+    follow: input.sync === "diverged" ? "diverged" : "on",
+    sync: input.sync,
+  };
+};
+
 const prepare = (
   memory: FollowerMemory | undefined,
   target: FollowerTarget,

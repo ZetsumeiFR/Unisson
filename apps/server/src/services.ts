@@ -1,14 +1,29 @@
 import type { Services } from "@unisson/api/context";
+import { createJamRuntime } from "@unisson/api/jam/runtime";
+import { createResolver } from "@unisson/api/jam/track-resolver";
 import {
   createSpotifyTokenReader,
   unlinkSpotify,
 } from "@unisson/api/providers/spotify-account";
+import { createAppRouter } from "@unisson/api/routers/index";
 import { createAuth } from "@unisson/auth";
 import { createDb } from "@unisson/db";
 
 import { desktopOrigins, ENV } from "./env.server";
 
 export const db = createDb(ENV);
+const clock = { now: () => performance.timeOrigin + performance.now() };
+export const runtime = createJamRuntime({
+  db,
+  clock,
+  scheduler: { setTimeout, clearTimeout },
+  onAdvance: (jamId): void => schedule(db, jamId),
+});
+export const { router: appRouter, schedule } = createAppRouter(
+  createResolver({
+    onMatchesResolved: runtime.onMatchesResolved,
+  })
+);
 export const auth = createAuth(
   {
     BETTER_AUTH_SECRET: ENV.BETTER_AUTH_SECRET,
@@ -20,7 +35,8 @@ export const auth = createAuth(
     TRUSTED_PROXIES: ENV.TRUSTED_PROXIES,
   },
   db,
-  desktopOrigins
+  desktopOrigins,
+  runtime.revokeSession
 );
 
 const getSpotifyAccessToken = createSpotifyTokenReader(

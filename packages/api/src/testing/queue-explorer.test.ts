@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { createRouterClient } from "@orpc/server";
-import { joinJam, leaveJam } from "../jam/jam-store";
+import { joinJam } from "../jam/jam-store";
 import { changeQueue } from "../jam/queue-store";
 import type { Need } from "../jam/track-identity";
 import type { Resolver } from "../jam/track-resolver";
@@ -181,7 +181,10 @@ const transition = async ({ action, room }: Trace) => {
   } else if (action === "join") {
     await joinJam(db, "youtube_music", room.toUpperCase(), "youtube_music");
   } else {
-    await leaveJam(db, action === "leave" ? "second" : "youtube_music", room);
+    await testContext({ db }).runtime.leave(
+      room,
+      action === "leave" ? "second" : "youtube_music"
+    );
   }
 };
 

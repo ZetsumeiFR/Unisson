@@ -129,6 +129,8 @@ export const ServerEvent = z
     z.strictObject({
       type: z.literal("snapshot"),
       protocolVersion: z.literal(PROTOCOL_VERSION),
+      // Echo on commands and reports when tabs share the same login.
+      leaseId: z.uuid().optional(),
       jamId: id.nullable(),
       ...frame,
       queue: MemberQueue,
@@ -152,6 +154,7 @@ export const ServerEvent = z
         "CONFLICT",
         "EMPTY",
         "INVALID_STATE",
+        "LEASE_LOST",
         "FORBIDDEN",
         "NEEDS_DEVICE",
         "NEEDS_GESTURE",
@@ -167,6 +170,7 @@ export type ServerEvent = z.infer<typeof ServerEvent>;
 
 const command = {
   jamId: id,
+  leaseId: z.uuid().optional(),
   commandId: z.uuid(),
   expect: z
     .strictObject({ playbackRev: counter, currentItemId: id.nullable() })
@@ -184,13 +188,22 @@ export const TransportCommand = z
   .readonly();
 export type TransportCommand = z.infer<typeof TransportCommand>;
 
+// A sample belongs to the millisecond in which it was measured. Validate
+// before flooring so negative fractions cannot enter the timeline.
+export const MeasuredMs = z
+  .number()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER)
+  .transform(Math.floor);
+
 export const SyncReport = z
   .strictObject({
     jamId: id,
+    leaseId: z.uuid().optional(),
     sync,
     driftMs: z.number().optional(),
     uncertaintyMs: z.number().nonnegative().optional(),
-    observedAtMs: z.number(),
+    observedAtMs: MeasuredMs,
   })
   .readonly();
 export type SyncReport = z.infer<typeof SyncReport>;

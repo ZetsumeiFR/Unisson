@@ -5,7 +5,7 @@ import { createMatching } from "../jam/queue-store";
 import { createResolver } from "../jam/track-resolver";
 import { createCatalogRouter } from "./catalog";
 import { configRouter } from "./config";
-import { jamRouter } from "./jam";
+import { clockRouter, jamRouter } from "./jam";
 import { providersRouter } from "./providers";
 import { createQueueRouter } from "./queue";
 
@@ -13,6 +13,7 @@ export const createAppRouter = (resolver = createResolver()) => {
   const { schedule, drain } = createMatching(resolver);
   const router = {
     catalog: createCatalogRouter(resolver),
+    clock: clockRouter,
     config: configRouter,
     jam: {
       ...jamRouter,
@@ -39,7 +40,7 @@ export const createAppRouter = (resolver = createResolver()) => {
       user: context.session?.user,
     })),
   };
-  return { router, drain };
+  return { router, drain, schedule };
 };
 export const { router: appRouter } = createAppRouter();
 export type AppRouter = typeof appRouter;
