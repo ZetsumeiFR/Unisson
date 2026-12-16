@@ -238,7 +238,7 @@ export const changeQueue = (
       change.kind === "add"
         ? member.need?.provider === change.need.provider &&
           member.need.storefront === change.need.storefront
-        : member.id === member.host;
+        : member.id === member.host && member.need !== null;
     if (!allowed) {
       throw new ORPCError("FORBIDDEN");
     }

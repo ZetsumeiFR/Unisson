@@ -911,6 +911,42 @@ test("spectators, outsiders and malformed sources cannot trigger provider reques
   expect(urls).toHaveLength(0);
 });
 
+test("a host without a linked service cannot move or remove tracks", async () => {
+  const { id: jamId } = await room();
+  const { queue } = client();
+  await queue.add({ jamId, source });
+  await queue.add({ jamId, source });
+  const before = await queue.list({ jamId });
+  const [first] = before.upcoming;
+  if (!first) {
+    throw new Error("Missing occurrence");
+  }
+  await db.delete(providerLink).where(eq(providerLink.userId, "host"));
+  const change = {
+    jamId,
+    itemId: first.id,
+    beforeId: null,
+    qv: before.version,
+  };
+  await expect(queue.move(change)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(queue.remove(change)).rejects.toMatchObject({
+    code: "FORBIDDEN",
+  });
+  const rows = await db
+    .select({ id: queueItem.id, position: queueItem.position })
+    .from(queueItem)
+    .where(eq(queueItem.jamId, jamId))
+    .orderBy(queueItem.position);
+  expect(rows.map((row) => row.id)).toEqual(
+    before.upcoming.map((item) => item.id)
+  );
+  const [playback] = await db
+    .select({ version: jamPlayback.queueVersion })
+    .from(jamPlayback)
+    .where(eq(jamPlayback.jamId, jamId));
+  expect(playback?.version).toBe(before.version);
+});
+
 test("concurrent adds preserve occurrences; only the host can move and one writer wins per version", async () => {
   const { id: jamId, inviteCode: code } = await room();
   const guest = client("guest");

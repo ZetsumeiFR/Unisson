@@ -95,6 +95,7 @@ beforeAll(async () => {
     INSERT INTO "user" (id, name, email)
       SELECT id, id, id || '@example.test' FROM unnest(ARRAY['host','spotify','fr','us','youtube_music','second']) AS id;
     INSERT INTO provider_link (id,user_id,provider,status,apple_storefront) VALUES
+      ('host','host','spotify','linked',null),
       ('spotify','spotify','spotify','linked',null),
       ('fr','fr','apple_music','linked','fr'),('us','us','apple_music','linked','us'),
       ('youtube_music','youtube_music','youtube_music','linked',null),
