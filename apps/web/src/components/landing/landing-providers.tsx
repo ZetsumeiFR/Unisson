@@ -19,7 +19,7 @@ import { cn } from "@unisson/ui/lib/utils";
 import { RotateCwIcon } from "lucide-react";
 import { useCallback } from "react";
 import type { ProviderId } from "@/components/app-shell/provider-logo";
-import { ProviderLogo } from "@/components/app-shell/provider-logo";
+import { ProviderLogoTile } from "@/components/app-shell/provider-logo";
 import { INLINE_ERROR } from "@/components/jams/request";
 import { orpc } from "@/utils/orpc";
 
@@ -130,11 +130,7 @@ const ProvidersList = ({ providers }: ProvidersListProps) => (
     {providers.map((provider) => (
       <li className={CELL_CLASS} key={provider.key}>
         <Item className="border-0">
-          {/* Spotify only allows its icon on a black or white field, so every
-              mark sits on the same white tile in both themes. */}
-          <span className="ring-foreground/10 flex size-10 shrink-0 items-center justify-center self-start bg-white ring-1">
-            <ProviderLogo provider={provider.logo} size={24} />
-          </span>
+          <ProviderLogoTile className="self-start" provider={provider.logo} />
           <ItemContent className="gap-px">
             <ItemTitle className="line-clamp-none text-sm leading-5">
               {provider.name}

@@ -51,6 +51,8 @@ export const useAppleLink = () => {
     connect: () => action.mutate(false),
     disconnect: () => action.mutate(true),
     message,
+    /** Forgets the last request's failure, before the same thing is asked again. */
+    reset: action.reset,
     retry: failed,
   };
 };

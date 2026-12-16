@@ -23,6 +23,7 @@ import {
   getJam,
   joinJam,
   latestYouTubeJam,
+  listMine,
   regenerateInvite,
 } from "./jam-store";
 import { createPlaybackStreams } from "./playback-streams";
@@ -679,17 +680,28 @@ export const createJamRuntime = <Handle>({
       }
     });
 
+  const spotifyConnection = (userId: string, linked: boolean) => {
+    connections.get(userId)?.abort(new ORPCError("CONFLICT"));
+    connections.delete(userId);
+    spotify?.connection(userId, linked);
+  };
+
+  // Deleting an account cascades its membership rows away. Each live jam lets
+  // the member go first, so a host is replaced like after any other departure.
+  const forgetUser = async (userId: string) => {
+    const jams = await listMine(db, userId);
+    await Promise.all(jams.map(({ id }) => leave(id, userId)));
+    spotifyConnection(userId, false);
+  };
+
   return {
     spotifyOperation: (userId: string) => {
       const current = connections.get(userId) ?? new AbortController();
       connections.set(userId, current);
       return { signal: current.signal, renewal: spotify?.renewal(userId) };
     },
-    spotifyConnection: (userId: string, linked: boolean) => {
-      connections.get(userId)?.abort(new ORPCError("CONFLICT"));
-      connections.delete(userId);
-      spotify?.connection(userId, linked);
-    },
+    spotifyConnection,
+    forgetUser,
     startSpotify: (
       access: SpotifyAccess,
       onReport?: (report: SpotifyReport) => void

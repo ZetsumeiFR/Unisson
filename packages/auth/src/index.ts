@@ -51,7 +51,8 @@ export function createAuth(
   env: AuthConfig,
   database: Database,
   desktopOrigins: readonly string[] = [],
-  onSessionDeleted?: (sessionId: string) => Promise<void>
+  onSessionDeleted?: (sessionId: string) => Promise<void>,
+  onUserDeleting?: (userId: string) => Promise<void>
 ) {
   return betterAuth({
     databaseHooks: {
@@ -69,6 +70,14 @@ export function createAuth(
     }),
     trustedOrigins: [env.CORS_ORIGIN, ...desktopOrigins],
     emailAndPassword: { enabled: true },
+    user: {
+      deleteUser: {
+        enabled: true,
+        beforeDelete: async ({ id }) => {
+          await onUserDeleting?.(id);
+        },
+      },
+    },
     // Spotify is a playback connection, never a login method.
     disabledPaths: ["/sign-in/social"],
     socialProviders:

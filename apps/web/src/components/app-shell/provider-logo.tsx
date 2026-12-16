@@ -48,3 +48,21 @@ export const ProviderLogo = ({
     />
   );
 };
+
+/**
+ * Spotify only allows its icon on a black or white field, so every mark sits
+ * on the same white tile in both themes.
+ */
+export const ProviderLogoTile = ({
+  className,
+  provider,
+}: Pick<ProviderLogoProps, "className" | "provider">) => (
+  <span
+    className={cn(
+      "ring-foreground/10 flex size-10 shrink-0 items-center justify-center bg-white ring-1",
+      className
+    )}
+  >
+    <ProviderLogo provider={provider} />
+  </span>
+);

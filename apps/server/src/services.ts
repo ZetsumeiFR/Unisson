@@ -38,7 +38,8 @@ export const auth = createAuth(
   },
   db,
   desktopOrigins,
-  runtime.revokeSession
+  runtime.revokeSession,
+  runtime.forgetUser
 );
 
 const getSpotifyAccessToken = createSpotifyTokenReader(

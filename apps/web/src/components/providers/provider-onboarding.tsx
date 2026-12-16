@@ -4,6 +4,7 @@ import { Card } from "@unisson/ui/components/card";
 import type { ReactNode } from "react";
 import { useCallback } from "react";
 
+import { targetPathname } from "@/components/auth/redirect-target";
 import { orpc } from "@/utils/orpc";
 
 import { OnboardingProgress } from "./onboarding-progress";
@@ -13,6 +14,7 @@ import {
   ProviderAlert,
   StepSkeleton,
 } from "./onboarding-states";
+import type { ConnectStepProps } from "./onboarding-steps";
 import { ChooseStep, ConnectStep, ReadyStep } from "./onboarding-steps";
 import type { Service, ServiceId } from "./services";
 import { SERVICES } from "./services";
@@ -27,6 +29,19 @@ const INLINE_ERROR = { inlineError: true } as const;
 const WizardCard = ({ children }: { readonly children: ReactNode }) => (
   <Card className="mx-auto w-full max-w-lg wrap-anywhere">{children}</Card>
 );
+
+/**
+ * Where « Appairer l'agent » leads. An agent waiting to be paired may have
+ * sent the visitor here through the sign-up: its code is in the page to return
+ * to, so pairing goes back there instead of opening an empty pairing page.
+ */
+const pairingAction = (
+  redirect: string | undefined,
+  leave: () => void
+): ConnectStepProps["onConnect"] =>
+  redirect !== undefined && targetPathname(redirect) === "/appairage"
+    ? leave
+    : "/appairage";
 
 const AppleStep = ({
   continueLabel,
@@ -92,6 +107,7 @@ export const ProviderOnboarding = () => {
     callbackError: search.error,
     linked: status.data?.spotify.linked,
     linkRefused: search.linkError === "spotify",
+    page: "/onboarding",
     redirect: search.redirect,
     returned: search.linked === "spotify",
     statusFetching: status.isFetching,
@@ -193,7 +209,11 @@ export const ProviderOnboarding = () => {
         <ConnectStep
           busy={spotify.busy}
           notice={notice}
-          onConnect={current.id === "youtube" ? "/appairage" : spotify.connect}
+          onConnect={
+            current.id === "youtube"
+              ? pairingAction(redirect, leave)
+              : spotify.connect
+          }
           onSkip={leave}
           service={current}
           verifying={spotify.verifying}

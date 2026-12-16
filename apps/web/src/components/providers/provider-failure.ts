@@ -22,6 +22,12 @@ const codeOf = (error: unknown): unknown => {
     : undefined;
 };
 
+/** What the server recorded on a link whose service refused the account. */
+export const linkProblem = (code: string): string =>
+  isProviderCode(code)
+    ? providerMessages[code]
+    : "Spotify a signalé un problème avec ce compte.";
+
 /**
  * `?error=` values Better Auth appends when the Spotify callback fails. A
  * profile read that fails there is Spotify refusing an account outside the
