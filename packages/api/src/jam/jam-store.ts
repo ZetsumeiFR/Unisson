@@ -8,7 +8,7 @@ import {
   providerLink,
 } from "@unisson/db/schema/unisson";
 import type { SQL } from "drizzle-orm";
-import { and, desc, eq, isNull, max, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { linked } from "./match-needs";
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -171,6 +171,57 @@ export const latestYouTubeJam = async (db: Database | Tx, userId: string) => {
   const [room] = await youtubeJams(db, userId).limit(1);
   return room?.id ?? null;
 };
+
+export const liveMemberships = (db: Database | Tx, userId: string) =>
+  db
+    .select({
+      jamId: jam.id,
+      memberId: jamMember.id,
+      provider: jamMember.provider,
+    })
+    .from(jam)
+    .innerJoin(jamMember, currentMember(userId))
+    .where(eq(jam.status, "active"))
+    .orderBy(jam.id);
+
+// A first membership references the user row, and a return to a jam locks
+// that jam before it rewrites the old member row. Holding the user and every
+// live jam it ever sat in keeps the answer true until the transaction ends.
+// Jams come before members and links, the order every room write takes.
+export const lockMemberships = async (tx: Tx, userId: string) => {
+  await tx
+    .select({ id: user.id })
+    .from(user)
+    .where(eq(user.id, userId))
+    .for("update");
+  await tx
+    .select({ id: jam.id })
+    .from(jam)
+    .innerJoin(
+      jamMember,
+      and(eq(jamMember.jamId, jam.id), eq(jamMember.userId, userId))
+    )
+    .where(eq(jam.status, "active"))
+    .orderBy(jam.id)
+    .for("update", { of: jam });
+  return liveMemberships(tx, userId);
+};
+
+// Member rows go with their user and nothing cascades to the host column: an
+// ended jam still names the member that hosted it last.
+export const releaseHostSeats = (tx: Tx, userId: string) =>
+  tx
+    .update(jam)
+    .set({ hostMemberId: null })
+    .where(
+      inArray(
+        jam.hostMemberId,
+        tx
+          .select({ id: jamMember.id })
+          .from(jamMember)
+          .where(eq(jamMember.userId, userId))
+      )
+    );
 
 export const listMine = (db: Database, userId: string) =>
   db

@@ -1,0 +1,46 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c5f37809-05f1-4918-97ca-8aff52819937",
+  "prevIds": ["b0a92509-2c15-485a-906d-4c82c2e4d508"],
+  "footprints": [
+    {
+      "statementType": "create_fk",
+      "statementTarget": ["table", "public", "device_code"],
+      "writes": [
+        "s|fk|public.device_code.device_code_user_id_user_id_fkey",
+        "n|fk|public.device_code.device_code_user_id_user_id_fkey",
+        "e|fk|public.device_code.device_code_user_id_user_id_fkey",
+        "n|con|public.device_code.device_code_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.device_code",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.device_code.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "device_code",
+        "name": "device_code_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": ["user_id"],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": ["id"],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

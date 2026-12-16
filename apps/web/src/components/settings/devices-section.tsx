@@ -140,9 +140,15 @@ export const DevicesSection = () => {
       }
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: orpc.devices.list.key(),
-      });
+      // Revoking the last agent also unlinks YouTube Music, and the services
+      // are not on screen to refetch on their own.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.devices.list.key() }),
+        queryClient.invalidateQueries({
+          queryKey: orpc.providers.status.key(),
+          refetchType: "all",
+        }),
+      ]);
       setIsRevoked(true);
       setIsConfirming(false);
       toast.success("Appareil révoqué");

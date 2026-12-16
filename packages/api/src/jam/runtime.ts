@@ -23,7 +23,8 @@ import {
   getJam,
   joinJam,
   latestYouTubeJam,
-  listMine,
+  liveMemberships,
+  lockMemberships,
   regenerateInvite,
 } from "./jam-store";
 import { createPlaybackStreams } from "./playback-streams";
@@ -67,6 +68,12 @@ interface Room {
   cancel?: () => void;
   state: RoomState;
   streams: ReturnType<typeof createStreams>;
+}
+
+interface Departure {
+  room: Room;
+  turn: Turn;
+  youtube: boolean;
 }
 
 export interface MutationAccess {
@@ -114,6 +121,18 @@ const youtubeMembershipChanged = (
     (member?.provider === "youtube_music")
   );
 };
+
+const departure = (state: RoomState, memberId: string, at: number) =>
+  reduce(
+    state,
+    {
+      op: "leave",
+      jamId: state.jamId,
+      memberId,
+      commandId: crypto.randomUUID(),
+    },
+    at
+  );
 
 export const createJamRuntime = <Handle>({
   db,
@@ -226,9 +245,13 @@ export const createJamRuntime = <Handle>({
     }
   };
 
-  const roomFor = async (jamId: string, at: number): Promise<Room> =>
+  const roomFor = async (
+    jamId: string,
+    at: number,
+    source: Database | Tx = db
+  ): Promise<Room> =>
     rooms.get(jamId) ?? {
-      state: await loadRoom(db, jamId, at),
+      state: await loadRoom(source, jamId, at),
       streams: createStreams(db, jamId),
     };
 
@@ -464,16 +487,7 @@ export const createJamRuntime = <Handle>({
       const { room, member, at } = await memberRoom(jamId, userId);
       await apply(
         room,
-        reduce(
-          room.state,
-          {
-            op: "leave",
-            jamId,
-            memberId: member.id,
-            commandId: crypto.randomUUID(),
-          },
-          at
-        ),
+        departure(room.state, member.id, at),
         "normal",
         member.provider === "youtube_music" ? userId : undefined
       );
@@ -686,12 +700,83 @@ export const createJamRuntime = <Handle>({
     spotify?.connection(userId, linked);
   };
 
-  // Deleting an account cascades its membership rows away. Each live jam lets
-  // the member go first, so a host is replaced like after any other departure.
-  const forgetUser = async (userId: string) => {
-    const jams = await listMine(db, userId);
-    await Promise.all(jams.map(({ id }) => leave(id, userId)));
-    spotifyConnection(userId, false);
+  // One turn across several rooms, always taken in the same order so that two
+  // of them never wait on each other.
+  const hold = <T>(
+    jamIds: readonly string[],
+    work: () => Promise<T>
+  ): Promise<T> => {
+    const [jamId, ...rest] = jamIds;
+    return jamId === undefined ? work() : run(jamId, () => hold(rest, work));
+  };
+
+  // Each room is written under its own savepoint and one connection carries
+  // them all, so they go one after the other.
+  const depart = async (
+    tx: Tx,
+    seats: Awaited<ReturnType<typeof lockMemberships>>,
+    at: number
+  ): Promise<Departure[]> => {
+    const [seat, ...rest] = seats;
+    if (!seat) {
+      return [];
+    }
+    const room = await roomFor(seat.jamId, at, tx);
+    const turn = departure(room.state, seat.memberId, at);
+    await persistRoom(tx, room.state, turn.state);
+    const youtube = seat.provider === "youtube_music";
+    return [{ room, turn, youtube }, ...(await depart(tx, rest, at))];
+  };
+
+  // The member leaves every live jam inside the transaction that runs `write`:
+  // a failure anywhere keeps each seat and each host. Rooms hear of the
+  // departures only once that transaction has committed.
+  const leaveAll = async <T>(
+    userId: string,
+    write: (tx: Tx) => Promise<T>,
+    attempts = 3
+  ): Promise<T> => {
+    const listed = await liveMemberships(db, userId);
+    const held = listed.map(({ jamId }) => jamId).sort();
+    const settled = await hold(held, async () => {
+      const at = now();
+      const stored = await db.transaction(async (tx) => {
+        const seats = await lockMemberships(tx, userId);
+        if (seats.some(({ jamId }) => !held.includes(jamId))) {
+          return;
+        }
+        const departures = await depart(tx, seats, at);
+        return { departures, result: await write(tx) };
+      });
+      if (!stored) {
+        return;
+      }
+      await Promise.all(
+        stored.departures.map(async ({ room, turn, youtube }) => {
+          const { jamId } = turn.state;
+          const advanced =
+            turn.state.queue.version !== room.state.queue.version;
+          rooms.set(jamId, room);
+          try {
+            await apply(room, turn, "stored", youtube ? userId : undefined);
+            if (advanced) {
+              onAdvance(jamId);
+            }
+          } catch (error) {
+            console.error("Jam departure failed", jamId, error);
+          }
+        })
+      );
+      return { result: stored.result };
+    });
+    if (settled) {
+      return settled.result;
+    }
+    // The user entered another jam after these rooms were taken.
+    if (attempts <= 1) {
+      throw new ORPCError("CONFLICT");
+    }
+    return leaveAll(userId, write, attempts - 1);
   };
 
   return {
@@ -701,7 +786,7 @@ export const createJamRuntime = <Handle>({
       return { signal: current.signal, renewal: spotify?.renewal(userId) };
     },
     spotifyConnection,
-    forgetUser,
+    leaveAll,
     startSpotify: (
       access: SpotifyAccess,
       onReport?: (report: SpotifyReport) => void

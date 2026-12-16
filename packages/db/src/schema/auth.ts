@@ -88,7 +88,7 @@ export const deviceCode = pgTable(
     id: text("id").primaryKey(),
     deviceCode: text("device_code").notNull(),
     userCode: text("user_code").notNull(),
-    userId: text("user_id"),
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at").notNull(),
     status: text("status").notNull(),
     lastPolledAt: timestamp("last_polled_at"),

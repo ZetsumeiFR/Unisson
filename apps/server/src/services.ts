@@ -1,3 +1,4 @@
+import { deleteAccount } from "@unisson/api/account";
 import type { Services } from "@unisson/api/context";
 import { createJamRuntime } from "@unisson/api/jam/runtime";
 import { createResolver } from "@unisson/api/jam/track-resolver";
@@ -39,7 +40,10 @@ export const auth = createAuth(
   db,
   desktopOrigins,
   runtime.revokeSession,
-  runtime.forgetUser
+  async (userId) => {
+    await deleteAccount(runtime, userId);
+    getSpotifyAccessToken.disconnect(userId);
+  }
 );
 
 const getSpotifyAccessToken = createSpotifyTokenReader(

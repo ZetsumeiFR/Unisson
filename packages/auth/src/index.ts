@@ -52,7 +52,7 @@ export function createAuth(
   database: Database,
   desktopOrigins: readonly string[] = [],
   onSessionDeleted?: (sessionId: string) => Promise<void>,
-  onUserDeleting?: (userId: string) => Promise<void>
+  deleteAccount?: (userId: string) => Promise<void>
 ) {
   return betterAuth({
     databaseHooks: {
@@ -73,8 +73,11 @@ export function createAuth(
     user: {
       deleteUser: {
         enabled: true,
+        // Better Auth removes sessions, credentials and the user in separate
+        // statements that cannot roll back together. The whole account goes
+        // in one transaction here instead, and its own pass finds nothing left.
         beforeDelete: async ({ id }) => {
-          await onUserDeleting?.(id);
+          await deleteAccount?.(id);
         },
       },
     },
