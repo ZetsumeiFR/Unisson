@@ -9,6 +9,7 @@ import {
 } from "@/components/jams/request";
 import { LINKS_QUERY } from "@/components/providers/links-query";
 import { localNow, serverOffsetMs, useClockEstimate } from "@/sync/clock";
+import { stands } from "@/sync/jam-session";
 import { useJamStream } from "@/sync/use-jam-stream";
 import { orpc } from "@/utils/orpc";
 
@@ -81,17 +82,23 @@ export const useRoom = (jamId: string) => {
     [readJam, router]
   );
   const stream = useJamStream({ isClosed, jamId, scope });
-  const { doubt, doubted, status, view } = stream;
+  const { asking: note, view } = stream;
 
-  // A refusal means the room showed something the server no longer grants.
-  // Nothing is offered again until the stream speaks, which it does by itself
-  // when a host or a player changes; the member's links, which it does not
-  // carry, are read again. No other stream is asked for: the newest stream of
-  // a member takes their player from the tab that holds it.
-  const recheck = useCallback(() => {
-    doubt();
-    readLinks();
-  }, [doubt, readLinks]);
+  // A refusal means the room showed something the server no longer grants,
+  // as the stream stood when the request left. If the stream has not spoken
+  // since, nothing is offered again until it does, which it does by itself
+  // when a host or a player changes. If it has, the refusal is about a room
+  // that is no longer shown, and what is shown now stays. Either way the
+  // member's links, which the stream does not carry, are read again, and no
+  // other stream is asked for.
+  const asking = useCallback(() => {
+    const refused = note();
+
+    return () => {
+      readLinks();
+      return refused();
+    };
+  }, [note, readLinks]);
 
   const me = view?.members.find((member) => member.id === room?.member.id);
   const viewer =
@@ -100,7 +107,7 @@ export const useRoom = (jamId: string) => {
           {
             hostMemberId: view.hostMemberId,
             leaseLost: view.leaseLost,
-            live: status === "live" && !doubted,
+            live: stands(stream),
             member: me,
           },
           linked
@@ -126,11 +133,11 @@ export const useRoom = (jamId: string) => {
   const serverNow = useCallback(() => localNow() + offsetMs, [offsetMs]);
 
   return {
+    asking,
     jam,
     linked,
     links,
     me,
-    recheck,
     room,
     serverNow,
     stream,

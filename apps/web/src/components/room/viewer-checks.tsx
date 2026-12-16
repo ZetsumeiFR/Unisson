@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { createContext, use, useMemo } from "react";
 
 import { hasCode, retryUnlessRefused } from "@/components/jams/request";
+import type { Asking } from "@/sync/jam-session";
 
 /** The server no longer reports the viewer a request was made for. */
 export class ViewerMoved extends Error {
@@ -27,11 +28,15 @@ export const retryUnlessMoved = (
 export interface ViewerChecks {
   /**
    * Passes a request through. A refusal says the member's rights are not what
-   * the room shows: the room reads the viewer again.
+   * the room showed when the request left: the room reads the viewer again.
    */
   readonly guard: <T>(request: Promise<T>) => Promise<T>;
-  /** Has the room read the viewer again, and gives what to throw. */
-  readonly moved: () => ViewerMoved;
+  /**
+   * Notes the viewer a request is made for. What it returns is for an answer
+   * that shows the viewer was someone else: it has the room read the viewer
+   * again, and gives what to throw.
+   */
+  readonly watch: () => () => ViewerMoved;
 }
 
 const Checks = createContext<ViewerChecks | null>(null);
@@ -45,33 +50,41 @@ export const useViewerChecks = (): ViewerChecks => {
 };
 
 export interface ViewerChecksProviderProps {
+  /**
+   * Notes what the room shows as a request leaves. What it returns is for the
+   * answer showing that the room's idea of the viewer was out of date.
+   */
+  readonly asking: Asking;
   readonly children: ReactNode;
-  /** Called when something shows the room's idea of the viewer is out of date. */
-  readonly onMoved: () => void;
 }
 
 export const ViewerChecksProvider = ({
+  asking,
   children,
-  onMoved,
 }: ViewerChecksProviderProps) => {
   const checks = useMemo<ViewerChecks>(() => {
-    const moved = () => {
-      onMoved();
-      return new ViewerMoved();
+    const watch = () => {
+      const refused = asking();
+
+      return () => {
+        refused();
+        return new ViewerMoved();
+      };
     };
     const guard = async <T,>(request: Promise<T>): Promise<T> => {
+      const refused = asking();
       try {
         return await request;
       } catch (error) {
         if (hasCode(error, "FORBIDDEN")) {
-          onMoved();
+          refused();
         }
         throw error;
       }
     };
 
-    return { guard, moved };
-  }, [onMoved]);
+    return { guard, watch };
+  }, [asking]);
 
   return <Checks value={checks}>{children}</Checks>;
 };

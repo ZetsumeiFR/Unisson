@@ -49,25 +49,27 @@ const NoticeFrame = ({
 const SPECTATOR = "Tu suis ce jam en spectateur, sans l'entendre.";
 
 export interface SpectatorNoticeProps {
-  readonly jamId: string;
   /**
-   * Called when the server refuses to let the member listen: the service the
-   * notice offers is no longer linked, or the member is no longer in the jam.
+   * Notes what the room shows as the request leaves. What it returns is for
+   * the server refusing to let the member listen: the service the notice
+   * offers is no longer linked, or the member is no longer in the jam.
    */
-  readonly onRefused: () => void;
+  readonly asking: () => () => unknown;
+  readonly jamId: string;
 }
 
-export const SpectatorNotice = ({ jamId, onRefused }: SpectatorNoticeProps) => {
+export const SpectatorNotice = ({ asking, jamId }: SpectatorNoticeProps) => {
   const status = useQuery(LINKS_QUERY);
   // Once the server has taken the choice, the jam's stream tells the room: the
   // notice goes when the member is seen listening.
   const listen = useMutation(
     orpc.jam.setProvider.mutationOptions({
-      onError: (failure) => {
+      onError: (failure, _input, refused) => {
         if (hasCode(failure, "BAD_REQUEST", "FORBIDDEN")) {
-          onRefused();
+          refused?.();
         }
       },
+      onMutate: asking,
     })
   );
 

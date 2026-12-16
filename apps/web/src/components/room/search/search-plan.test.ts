@@ -77,9 +77,9 @@ test("on YouTube Music, typing alone asks nothing: only submitted words go out",
   const whileTyping = searchQuery({
     ask: youtube.ask,
     jamId: "jam",
-    moved: () => new ViewerMoved(),
     plan: { catalogue: YOUTUBE, mode: "on-demand" },
     term: termOf("on-demand", typing),
+    watch: () => () => new ViewerMoved(),
   });
   expect(whileTyping.enabled).toBe(false);
   expect(
@@ -106,12 +106,12 @@ test("words typed for Spotify after the member moved to YouTube Music are refuse
   const typed = searchQuery({
     ask: youtube.ask,
     jamId: "jam",
-    moved: () => {
+    plan: { catalogue: SPOTIFY, mode: "as-typed" },
+    term: "testing 987",
+    watch: () => () => {
       rereads += 1;
       return new ViewerMoved();
     },
-    plan: { catalogue: SPOTIFY, mode: "as-typed" },
-    term: "testing 987",
   });
   await expect(queryClient.fetchQuery(typed)).rejects.toBeInstanceOf(
     ViewerMoved
@@ -132,9 +132,9 @@ test("an answer is filed under the storefront the server searched, and none read
     searchQuery({
       ask: us.ask,
       jamId: "jam",
-      moved: () => new ViewerMoved(),
       plan: { catalogue, mode: "as-typed" },
       term: "country",
+      watch: () => () => new ViewerMoved(),
     });
 
   await expect(queryClient.fetchQuery(query(APPLE_FR))).rejects.toBeInstanceOf(
@@ -166,9 +166,9 @@ test("an answer from another service than the one asked means the member moved",
   const stray = searchQuery({
     ask: () => Promise.resolve([{ id: "video", provider: "youtube_music" }]),
     jamId: "jam",
-    moved: () => new ViewerMoved(),
     plan: { catalogue: SPOTIFY, mode: "as-typed" },
     term: "nothing",
+    watch: () => () => new ViewerMoved(),
   });
   await expect(queryClient.fetchQuery(stray)).rejects.toBeInstanceOf(
     ViewerMoved

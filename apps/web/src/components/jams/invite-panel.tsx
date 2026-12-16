@@ -163,28 +163,30 @@ const regenerateFailure = (error: unknown): string => {
 };
 
 export interface RegenerateInviteProps {
+  /**
+   * Notes what the caller shows as the request leaves. What it returns is for
+   * the server refusing it: whoever is looking is no longer the host the
+   * caller took them for.
+   */
+  readonly asking?: () => () => unknown;
   readonly jamId: string;
   readonly onCodeChange: (code: string) => void;
-  /**
-   * Called when the server refuses: whoever is looking is no longer the host
-   * the caller took them for.
-   */
-  readonly onRefused?: () => void;
 }
 
 export const RegenerateInvite = ({
+  asking,
   jamId,
   onCodeChange,
-  onRefused,
 }: RegenerateInviteProps) => {
   const [open, setOpen] = useState(false);
   const { error, isError, isPending, mutate, reset } = useMutation(
     orpc.jam.regenerateInvite.mutationOptions({
-      onError: (failure) => {
+      onError: (failure, _input, refused) => {
         if (hasCode(failure, "FORBIDDEN")) {
-          onRefused?.();
+          refused?.();
         }
       },
+      onMutate: () => asking?.(),
       onSuccess: ({ inviteCode }) => {
         onCodeChange(inviteCode);
         setOpen(false);

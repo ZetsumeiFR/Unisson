@@ -86,7 +86,7 @@ interface TrackSearchProps {
  */
 const TrackSearch = ({ jamId, plan }: TrackSearchProps) => {
   const { provider } = plan.catalogue;
-  const { guard, moved } = useViewerChecks();
+  const { guard, watch } = useViewerChecks();
   const [draft, setDraft] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [notice, setNotice] = useState("");
@@ -101,7 +101,7 @@ const TrackSearch = ({ jamId, plan }: TrackSearchProps) => {
     [guard]
   );
   const search = useQuery({
-    ...searchQuery({ ask, jamId, moved, plan, term }),
+    ...searchQuery({ ask, jamId, plan, term, watch }),
     meta: INLINE_ERROR,
   });
   const { refetch } = search;

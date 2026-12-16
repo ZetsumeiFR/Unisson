@@ -120,7 +120,7 @@ export interface JamRoomProps {
 export const JamRoom = ({ jamId }: JamRoomProps) => {
   const queryClient = useQueryClient();
   // Each region holds its own placeholder until the jam's stream has spoken.
-  const { jam, linked, links, me, recheck, room, serverNow, stream, viewer } =
+  const { asking, jam, linked, links, me, room, serverNow, stream, viewer } =
     useRoom(jamId);
   const { view } = stream;
   // A member who leaves is taken off the stream by the server: that is no
@@ -223,19 +223,19 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       ) : null}
       {view?.leaseLost ? <LeaseLost onTakeOver={stream.takeOver} /> : null}
       {viewer && !viewer.catalogue ? (
-        <SpectatorNotice jamId={jamId} onRefused={recheck} />
+        <SpectatorNotice asking={asking} jamId={jamId} />
       ) : null}
       <div className="grid items-start gap-4 lg:grid-cols-3">
         <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
           <NowPlaying
+            asking={asking}
             jamId={jamId}
             later={stream.later}
-            onRefused={recheck}
             serverNow={serverNow}
             view={view}
             viewer={viewer}
           />
-          <ViewerChecksProvider onMoved={recheck}>
+          <ViewerChecksProvider asking={asking}>
             <QueuePanel jamId={jamId} queue={view?.queue} viewer={viewer} />
           </ViewerChecksProvider>
         </div>
@@ -252,9 +252,9 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
                 <InvitePanel aside code={room.inviteCode}>
                   {viewer?.canInvite ? (
                     <RegenerateInvite
+                      asking={asking}
                       jamId={jamId}
                       onCodeChange={handleCodeChange}
-                      onRefused={recheck}
                     />
                   ) : null}
                 </InvitePanel>

@@ -86,10 +86,13 @@ export interface SearchQueryParams<
     signal: AbortSignal
   ) => Promise<readonly Track[]>;
   readonly jamId: string;
-  /** Has the room read the viewer again, and gives what to throw. */
-  readonly moved: () => ViewerMoved;
   readonly plan: SearchPlan;
   readonly term: string;
+  /**
+   * Notes the viewer the search goes out for. What it returns has the room
+   * read the viewer again, and gives what to throw.
+   */
+  readonly watch: () => () => ViewerMoved;
 }
 
 /**
@@ -100,12 +103,13 @@ export interface SearchQueryParams<
 export const searchQuery = <Track extends { readonly provider: string }>({
   ask,
   jamId,
-  moved,
   plan: { catalogue, mode },
   term,
+  watch,
 }: SearchQueryParams<Track>) => ({
   enabled: term !== "",
   queryFn: async ({ signal }: { readonly signal: AbortSignal }) => {
+    const moved = watch();
     let found: readonly Track[];
     try {
       found = await ask(searchRequest(jamId, catalogue, term), signal);

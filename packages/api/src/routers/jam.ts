@@ -47,6 +47,12 @@ export const jamRouter = {
         // and takes the player: this one follows without competing for it,
         // so that only a subscription the member asked for takes it back.
         leaseLost: z.literal(true).optional(),
+        // Sent by a client that opens this stream by itself, after a lost
+        // connection or a missed commit: the lease its last stream of this
+        // jam had, null when it was given none yet. The stream keeps that
+        // lease, and the player with it, unless a stream the member asked for
+        // took the player in the meantime: then it follows without competing.
+        leaseId: z.uuid().nullable().optional(),
       })
     )
     .output(eventIterator(ServerEvent))
@@ -56,7 +62,8 @@ export const jamRouter = {
         context.session.user.id,
         context.session.session.id,
         signal,
-        input.leaseLost ? new Set([input.jamId]) : undefined
+        input.leaseLost ? new Set([input.jamId]) : undefined,
+        input.leaseId
       )
     ),
   command: protectedProcedure

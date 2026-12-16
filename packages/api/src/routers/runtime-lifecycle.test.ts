@@ -16,6 +16,14 @@ afterAll(async () => {
 const lost = { type: "error", code: "LEASE_LOST" };
 const forbidden = { code: "FORBIDDEN" };
 
+const snapshotOf = async (stream: AsyncIterator<unknown>) => {
+  const event = ServerEvent.parse((await stream.next()).value);
+  if (event.type !== "snapshot") {
+    throw new Error("Missing snapshot");
+  }
+  return event;
+};
+
 test.each([99, 101])(
   "B: lease loss survives the opening commit and %i reports; dropped commits leave a gap",
   async (count) => {
@@ -227,13 +235,6 @@ test("A: same-session tabs cannot reuse the superseded stream ID", async () => {
 
 test("A: a tab that lost the player follows again without taking it; only a plain subscription takes it back", async () => {
   const { host, jamId, clock } = await liveRoom(db, false);
-  const snapshotOf = async (stream: AsyncIterator<unknown>) => {
-    const event = ServerEvent.parse((await stream.next()).value);
-    if (event.type !== "snapshot") {
-      throw new Error("Missing snapshot");
-    }
-    return event;
-  };
   const report = { jamId, sync: "synced", observedAtMs: clock.now() } as const;
   const a = await host.jam.subscribe({ jamId });
   await a.next();
@@ -262,4 +263,136 @@ test("A: a tab that lost the player follows again without taking it; only a plai
   await again.return?.();
   await b.return?.();
   await back.return?.();
+});
+
+test("A: a stream that comes back by itself keeps its lease while no other stream took the player", async () => {
+  const { client, host, jamId, code, clock } = await liveRoom(db, false);
+  const report = { jamId, sync: "synced", observedAtMs: clock.now() } as const;
+  const first = await host.jam.subscribe({ jamId });
+  const held = await snapshotOf(first);
+  await first.return?.();
+
+  const again = await host.jam.subscribe({ jamId, leaseId: held.leaseId });
+  expect((await snapshotOf(again)).leaseId).toBe(held.leaseId);
+  await host.jam.report({ ...report, leaseId: held.leaseId });
+  // Nothing tells it the player went: its next word is a commit of the jam.
+  await client("guest").jam.join({ code });
+  expect((await again.next()).value).toMatchObject({ type: "commit" });
+  await again.return?.();
+});
+
+test.each(["before", "after"] as const)(
+  "A: a stream cut %s the member opened another player comes back without it, even once that player is closed",
+  async (cut) => {
+    const { host, jamId, clock } = await liveRoom(db, false);
+    const report = {
+      jamId,
+      sync: "synced",
+      observedAtMs: clock.now(),
+    } as const;
+    const first = await host.jam.subscribe({ jamId });
+    const held = await snapshotOf(first);
+    if (cut === "before") {
+      await first.return?.();
+    }
+    const other = await host.jam.subscribe({ jamId });
+    const winner = await snapshotOf(other);
+    // Cut before it read that it lost the player: its client never knew.
+    if (cut === "after") {
+      await first.return?.();
+    }
+
+    const again = await host.jam.subscribe({ jamId, leaseId: held.leaseId });
+    const follower = await snapshotOf(again);
+    await expect(
+      host.jam.report({ ...report, leaseId: held.leaseId })
+    ).rejects.toMatchObject(forbidden);
+    await expect(
+      host.jam.report({ ...report, leaseId: follower.leaseId })
+    ).rejects.toMatchObject(forbidden);
+    await host.jam.report({ ...report, leaseId: winner.leaseId });
+    expect((await again.next()).value).toMatchObject(lost);
+
+    await other.return?.();
+    await again.return?.();
+    const later = await host.jam.subscribe({ jamId, leaseId: held.leaseId });
+    const still = await snapshotOf(later);
+    await expect(
+      host.jam.report({ ...report, leaseId: still.leaseId })
+    ).rejects.toMatchObject(forbidden);
+    expect((await later.next()).value).toMatchObject(lost);
+    await later.return?.();
+  }
+);
+
+test("A: a stream the member asked for takes the player back, and the one it took it from then comes back without it", async () => {
+  const { host, jamId, clock } = await liveRoom(db, false);
+  const report = { jamId, sync: "synced", observedAtMs: clock.now() } as const;
+  const first = await host.jam.subscribe({ jamId });
+  const held = await snapshotOf(first);
+  await first.return?.();
+  const other = await host.jam.subscribe({ jamId });
+  const winner = await snapshotOf(other);
+  const again = await host.jam.subscribe({ jamId, leaseId: held.leaseId });
+  const follower = await snapshotOf(again);
+  await expect(
+    host.jam.report({ ...report, leaseId: follower.leaseId })
+  ).rejects.toMatchObject(forbidden);
+  await again.return?.();
+
+  // Asked for by the member: it names no lease, and is the newest.
+  const back = await host.jam.subscribe({ jamId });
+  const taken = await snapshotOf(back);
+  await host.jam.report({ ...report, leaseId: taken.leaseId });
+  await expect(
+    host.jam.report({ ...report, leaseId: winner.leaseId })
+  ).rejects.toMatchObject(forbidden);
+
+  await other.return?.();
+  const late = await host.jam.subscribe({ jamId, leaseId: winner.leaseId });
+  const displaced = await snapshotOf(late);
+  await expect(
+    host.jam.report({ ...report, leaseId: displaced.leaseId })
+  ).rejects.toMatchObject(forbidden);
+  await host.jam.report({ ...report, leaseId: taken.leaseId });
+  expect((await late.next()).value).toMatchObject(lost);
+  await late.return?.();
+  await back.return?.();
+});
+
+test("A: a stream that comes back before it was given a lease takes the player only while no stream has held it", async () => {
+  const { host, jamId, clock } = await liveRoom(db, false);
+  const report = { jamId, sync: "synced", observedAtMs: clock.now() } as const;
+  const alone = await host.jam.subscribe({ jamId, leaseId: null });
+  const first = await snapshotOf(alone);
+  await host.jam.report({ ...report, leaseId: first.leaseId });
+
+  const late = await host.jam.subscribe({ jamId, leaseId: null });
+  const follower = await snapshotOf(late);
+  await expect(
+    host.jam.report({ ...report, leaseId: follower.leaseId })
+  ).rejects.toMatchObject(forbidden);
+  await host.jam.report({ ...report, leaseId: first.leaseId });
+  expect((await late.next()).value).toMatchObject(lost);
+  await alone.return?.();
+  await late.return?.();
+});
+
+test("A: a member the server plays for has no player to lose: their stream comes back as it left", async () => {
+  const { client, host, jamId, code, add, drain } = await liveRoom(db);
+  const first = await host.jam.subscribe({ jamId });
+  const held = await snapshotOf(first);
+  const other = await host.jam.subscribe({ jamId });
+  await snapshotOf(other);
+  await first.return?.();
+
+  const again = await host.jam.subscribe({ jamId, leaseId: held.leaseId });
+  await snapshotOf(again);
+  await client("guest").jam.join({ code });
+  expect((await again.next()).value).toMatchObject({ type: "commit" });
+  await add();
+  await drain();
+  await host.jam.command({ ...play(jamId), leaseId: held.leaseId });
+  await again.return?.();
+  await other.return?.();
 });

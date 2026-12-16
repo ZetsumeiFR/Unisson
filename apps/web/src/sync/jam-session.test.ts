@@ -1,10 +1,20 @@
 import { expect, test } from "bun:test";
 
-import type { SessionState } from "./jam-session";
+import type { SessionState, SubscribeRequest } from "./jam-session";
 import { createJamSession } from "./jam-session";
-import { commit, LEASE_LOST, lab, member, settled, snapshot } from "./testing";
+import {
+  commit,
+  LEASE,
+  LEASE_LOST,
+  lab,
+  member,
+  settled,
+  snapshot,
+} from "./testing";
 
 const NETWORK = new TypeError("network error");
+const RENEWED = "22222222-2222-4222-8222-222222222222";
+const TAKEN = "33333333-3333-4333-8333-333333333333";
 const FR = { jamId: "jam", key: "jam fr" } as const;
 const US = { jamId: "jam", key: "jam us" } as const;
 /** How long the room lets a seek rest before sending it. */
@@ -12,7 +22,7 @@ const SEEK_PAUSE_MS = 250;
 
 const room = (refuse?: Error[]) => {
   const world = lab(refuse);
-  const requests: { jamId: string; leaseLost: boolean }[] = [];
+  const requests: SubscribeRequest[] = [];
   const session = createJamSession({
     isClosed: () => Promise.resolve(false),
     now: () => 9000,
@@ -157,12 +167,136 @@ test("a client told it lost the player says so on every subscription it opens by
   const fifth = await r.nextFeed();
   fifth.push(snapshot({ seq: 9 }));
   expect((await r.live(9)).view?.leaseLost).toBe(false);
-  expect(r.requests.map((request) => request.leaseLost)).toEqual([
-    false,
-    true,
-    true,
-    true,
-    false,
+  expect(r.requests).toEqual([
+    { jamId: "jam" },
+    { jamId: "jam", leaseLost: true },
+    { jamId: "jam", leaseLost: true },
+    { jamId: "jam", leaseLost: true },
+    { jamId: "jam" },
+  ]);
+  r.session.follow(null);
+});
+
+test("opening a jam is the member's asking; every subscription the session opens by itself names the lease it was last given", async () => {
+  const r = room();
+  r.session.follow(FR);
+  const first = await r.nextFeed();
+  first.push(snapshot());
+  await r.live(5);
+
+  // A lost connection.
+  first.fail(NETWORK);
+  (await r.nextRetry()).resolve();
+  const second = await r.nextFeed();
+  second.push(snapshot({ leaseId: RENEWED, seq: 6 }));
+  await r.live(6);
+  // A skipped commit.
+  second.push(commit(7));
+  await r.live(7);
+  second.push(commit(9));
+  (await r.nextFeed()).push(snapshot({ leaseId: RENEWED, seq: 9 }));
+  await r.live(9);
+  // A retry asked for by hand, then the same jam read anew.
+  r.session.resubscribe();
+  (await r.nextFeed()).push(snapshot({ leaseId: RENEWED, seq: 10 }));
+  await r.live(10);
+  r.session.follow(null);
+  r.session.follow(US);
+  await r.nextFeed();
+
+  expect(r.requests).toEqual([
+    { jamId: "jam" },
+    { jamId: "jam", leaseId: LEASE },
+    { jamId: "jam", leaseId: RENEWED },
+    { jamId: "jam", leaseId: RENEWED },
+    { jamId: "jam", leaseId: RENEWED },
+  ]);
+  r.session.follow(null);
+});
+
+test("a subscription that failed is asked for again by the session, not the member: given no lease yet, it names none", async () => {
+  const r = room([NETWORK]);
+  r.session.follow(FR);
+  (await r.nextRetry()).resolve();
+  await r.nextFeed();
+  expect(r.requests).toEqual([
+    { jamId: "jam" },
+    { jamId: "jam", leaseId: null },
+  ]);
+  r.session.follow(null);
+});
+
+test("a subscription dropped for another target before it was answered did not carry the member's asking: the next one does", async () => {
+  const world = lab();
+  const requests: SubscribeRequest[] = [];
+  const session = createJamSession({
+    isClosed: () => Promise.resolve(false),
+    now: () => 9000,
+    open: (request, signal) => {
+      requests.push(request);
+      // The first one is left unanswered until it is dropped.
+      return requests.length === 1
+        ? new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          })
+        : world.open(signal);
+    },
+    wait: world.wait,
+  });
+  session.follow(FR);
+  session.follow(null);
+  session.follow(US);
+  (await world.nextFeed()).push(snapshot());
+  await settled();
+  session.resubscribe();
+  await world.nextFeed();
+
+  expect(requests).toEqual([
+    { jamId: "jam" },
+    { jamId: "jam" },
+    { jamId: "jam", leaseId: LEASE },
+  ]);
+  session.follow(null);
+});
+
+test("a client that comes back to a player taken in the meantime follows; taking it back is the member's asking, for one subscription", async () => {
+  const r = room();
+  r.session.follow(FR);
+  const first = await r.nextFeed();
+  first.push(snapshot());
+  await r.live(5);
+  first.fail(NETWORK);
+  (await r.nextRetry()).resolve();
+
+  // The server admits it without the player: a snapshot, then the loss.
+  const second = await r.nextFeed();
+  second.push(snapshot({ leaseId: RENEWED, seq: 8 }));
+  second.push(LEASE_LOST);
+  await r.until(() => r.session.getState().view?.leaseLost || undefined);
+
+  // The subscription that asks for the player fails: the one after it is the
+  // session's own, and the client is still without the player.
+  r.refuseNext(NETWORK);
+  r.session.takeOver();
+  (await r.nextRetry()).resolve();
+  (await r.nextFeed()).push(snapshot({ leaseId: RENEWED, seq: 9 }));
+  expect((await r.live(9)).view?.leaseLost).toBe(true);
+
+  r.session.takeOver();
+  (await r.nextFeed()).push(snapshot({ leaseId: TAKEN, seq: 10 }));
+  expect((await r.live(10)).view?.leaseLost).toBe(false);
+  r.session.resubscribe();
+  await r.nextFeed();
+
+  expect(r.requests).toEqual([
+    { jamId: "jam" },
+    { jamId: "jam", leaseId: LEASE },
+    { jamId: "jam" },
+    { jamId: "jam", leaseLost: true },
+    { jamId: "jam" },
+    { jamId: "jam", leaseId: TAKEN },
   ]);
   r.session.follow(null);
 });
@@ -178,7 +312,7 @@ test("another jam is another player: what was lost in one is not said in the nex
   r.session.follow(null);
   r.session.follow({ jamId: "other", key: "other fr" });
   await r.nextFeed();
-  expect(r.requests.at(-1)).toEqual({ jamId: "other", leaseLost: false });
+  expect(r.requests.at(-1)).toEqual({ jamId: "other" });
   r.session.follow(null);
 });
 
@@ -249,9 +383,10 @@ test("a refusal casts doubt on what the stream last said, until the stream speak
   first.push(snapshot());
   await r.live(5);
   const sent: string[] = [];
+  const refused = r.session.asking();
   r.session.later(SEEK_PAUSE_MS, () => sent.push("seek"));
 
-  r.session.doubt();
+  expect(refused()).toBe(true);
   expect(r.session.getState()).toMatchObject({
     doubted: true,
     status: "live",
@@ -269,5 +404,44 @@ test("a refusal casts doubt on what the stream last said, until the stream speak
   first.push(commit(6));
   expect((await r.live(6)).doubted).toBe(false);
   expect(sent).toEqual([]);
+  r.session.follow(null);
+});
+
+test("a refusal casts no doubt on a word the stream has replaced since the request left", async () => {
+  const r = room();
+  r.session.follow(FR);
+  const first = await r.nextFeed();
+  first.push(snapshot());
+  await r.live(5);
+
+  // The player goes to another tab while a command is on its way.
+  const afterLoss = r.session.asking();
+  first.push(LEASE_LOST);
+  first.push(commit(6));
+  await r.live(6);
+  expect(afterLoss()).toBe(false);
+  expect(r.session.getState()).toMatchObject({
+    doubted: false,
+    status: "live",
+    view: { leaseLost: true, seq: 6 },
+  });
+
+  // The member takes the player back while another answer is on its way.
+  const afterTakeOver = r.session.asking();
+  r.session.takeOver();
+  (await r.nextFeed()).push(snapshot({ leaseId: TAKEN, seq: 7 }));
+  await r.live(7);
+  const sent: string[] = [];
+  r.session.later(SEEK_PAUSE_MS, () => sent.push("seek"));
+  expect(afterTakeOver()).toBe(false);
+  expect(r.session.getState()).toMatchObject({
+    doubted: false,
+    status: "live",
+    view: { leaseLost: false, seq: 7 },
+  });
+  // What the player taken back defers is not given up for it.
+  expect(r.deferred().at(-1)?.signal.aborted).toBe(false);
+  await settled();
+  expect(r.opened()).toBe(2);
   r.session.follow(null);
 });

@@ -5,6 +5,7 @@ import { useCallback } from "react";
 import { toast } from "sonner";
 
 import { failureCause, hasCode } from "@/components/jams/request";
+import type { Asking } from "@/sync/jam-session";
 import { orpc } from "@/utils/orpc";
 
 /** The playback a command was decided on: the server refuses it for any other. */
@@ -33,15 +34,22 @@ const commandFailure = (error: unknown): string => {
   return failureCause(error, "La commande n'a pas abouti. Réessaie.");
 };
 
+/**
+ * For a command refused to a room that is no longer shown: the jam's stream
+ * has spoken since the command left, and says who controls playback now.
+ */
+const OUTDATED = "Le jam a changé avant que ta commande n'arrive.";
+
 export interface TransportParams {
+  /**
+   * Notes what the room shows as a command leaves. What it returns is for the
+   * server refusing that command to this member, and says whether the room
+   * still showed the same. It must not ask for another stream.
+   */
+  readonly asking: Asking;
   readonly jamId: string;
   /** Names the stream the command is sent beside. */
   readonly leaseId: string | undefined;
-  /**
-   * Called when the server refuses a command to this member. It must not ask
-   * for another stream: the newest stream of a member takes their player.
-   */
-  readonly onRefused: () => void;
   readonly playback: PlaybackState;
 }
 
@@ -51,21 +59,21 @@ export interface TransportParams {
  * What it changed comes back through the jam's stream, like everyone's.
  */
 export const useTransport = ({
+  asking,
   jamId,
   leaseId,
-  onRefused,
   playback,
 }: TransportParams) => {
   const { isPending, mutate } = useMutation(
     orpc.jam.command.mutationOptions({
-      onError: (error) => {
-        if (hasCode(error, "FORBIDDEN")) {
-          onRefused();
-        }
+      onError: (error, _command, sent) => {
+        const isOutdated =
+          hasCode(error, "FORBIDDEN") && sent?.refused() === false;
         toast.error("Lecture inchangée", {
-          description: commandFailure(error),
+          description: isOutdated ? OUTDATED : commandFailure(error),
         });
       },
+      onMutate: () => ({ refused: asking() }),
     })
   );
 

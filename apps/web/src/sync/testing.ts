@@ -22,12 +22,15 @@ const IDLE = {
   status: "idle",
 } as const;
 
+/** The lease a snapshot gives unless told otherwise. */
+export const LEASE = "11111111-1111-4111-8111-111111111111";
+
 export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   binding: null,
   epoch: "e1",
   hostMemberId: "a",
   jamId: "jam",
-  leaseId: "11111111-1111-4111-8111-111111111111",
+  leaseId: LEASE,
   members: [member("a", { role: "host" }), member("b")],
   playback: IDLE,
   protocolVersion: 1,

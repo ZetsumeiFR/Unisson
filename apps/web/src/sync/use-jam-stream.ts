@@ -44,7 +44,7 @@ export interface JamStreamParams {
 
 export interface JamStream
   extends Omit<SessionState, "key">,
-    Pick<JamSession, "doubt" | "later" | "resubscribe" | "takeOver"> {}
+    Pick<JamSession, "asking" | "later" | "resubscribe" | "takeOver"> {}
 
 /**
  * The jam as its stream tells it: replaced by each snapshot, extended by each
@@ -64,11 +64,7 @@ export const useJamStream = ({
     createJamSession({
       isClosed: (error) => latestIsClosed.current(error),
       now: localNow,
-      open: ({ jamId: id, leaseLost }, signal) =>
-        client.jam.subscribe(
-          leaseLost ? { jamId: id, leaseLost } : { jamId: id },
-          { signal }
-        ),
+      open: (request, signal) => client.jam.subscribe(request, { signal }),
       wait,
     })
   );
@@ -97,7 +93,7 @@ export const useJamStream = ({
     key !== null && told.key === key ? told : AWAITING;
 
   return {
-    doubt: session.doubt,
+    asking: session.asking,
     doubted,
     later: session.later,
     resubscribe: session.resubscribe,

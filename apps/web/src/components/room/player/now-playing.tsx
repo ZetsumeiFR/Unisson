@@ -29,6 +29,7 @@ import { TrackArtwork } from "@/components/room/queue/track-artwork";
 import type { Viewer } from "@/components/room/viewer";
 import type { CirclePlayIconHandle } from "@/reui/icons/animated/outline/circle-play";
 import { CirclePlayIcon } from "@/reui/icons/animated/outline/circle-play";
+import type { Asking } from "@/sync/jam-session";
 import type { RoomView } from "@/sync/room-view";
 
 import type { Track } from "./track-progress";
@@ -203,11 +204,11 @@ const PlayerTrack = ({
 };
 
 interface LivePlayerProps {
+  readonly asking: Asking;
   /** Whether the focus was last seen inside the player. */
   readonly focusWithinRef: RefObject<boolean>;
   readonly jamId: string;
   readonly later: Later;
-  readonly onRefused: () => void;
   readonly serverNow: () => number;
   readonly titleRef: RefObject<HTMLHeadingElement | null>;
   readonly view: RoomView;
@@ -215,10 +216,10 @@ interface LivePlayerProps {
 }
 
 const LivePlayer = ({
+  asking,
   focusWithinRef,
   jamId,
   later,
-  onRefused,
   serverNow,
   titleRef,
   view,
@@ -226,9 +227,9 @@ const LivePlayer = ({
 }: LivePlayerProps) => {
   const { playback, queue } = view;
   const { act, seek } = useTransport({
+    asking,
     jamId,
     leaseId: view.leaseId,
-    onRefused,
     playback,
   });
   const isPlaying = playback.status === "playing";
@@ -322,14 +323,17 @@ const PlayerFrame = ({
 };
 
 export interface NowPlayingProps {
+  /**
+   * Notes what the room shows as a command leaves. What it returns is for the
+   * server refusing that command to this member.
+   */
+  readonly asking: Asking;
   readonly jamId: string;
   /**
    * Defers a command the host is still shaping (a seek, while the slider
    * moves). The jam's stream cancels it if this tab loses the player.
    */
   readonly later: Later;
-  /** Called when the server refuses a command to this member. */
-  readonly onRefused: () => void;
   /** The server's time, now, as this device reads it. */
   readonly serverNow: () => number;
   /** What the jam's stream last said; unknown until its first snapshot. */
@@ -344,9 +348,9 @@ export interface NowPlayingProps {
  * have no transport at all.
  */
 export const NowPlaying = ({
+  asking,
   jamId,
   later,
-  onRefused,
   serverNow,
   view,
   viewer,
@@ -362,10 +366,10 @@ export const NowPlaying = ({
     >
       {view && viewer ? (
         <LivePlayer
+          asking={asking}
           focusWithinRef={focusWithinRef}
           jamId={jamId}
           later={later}
-          onRefused={onRefused}
           serverNow={serverNow}
           titleRef={titleRef}
           view={view}

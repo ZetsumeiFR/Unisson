@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 
+import { createJamSession, stands } from "@/sync/jam-session";
+import { commit, LEASE_LOST, lab, member, snapshot } from "@/sync/testing";
+
 import type { Links, Membership } from "./viewer";
 import { catalogueOf, linkFacts, viewerOf } from "./viewer";
 
@@ -55,6 +58,71 @@ test("nothing is granted while the stream is not the server's latest word", () =
     canInvite: false,
     isHost: true,
   });
+});
+
+test("a refusal that lands after the stream moved on takes nothing away: the queue stays open, and a player taken back stays held", async () => {
+  const world = lab();
+  const session = createJamSession({
+    isClosed: () => Promise.resolve(false),
+    now: () => 9000,
+    open: (_request, signal) => world.open(signal),
+    wait: world.wait,
+  });
+  session.subscribe(world.changed);
+  const members = [member("a", { provider: "apple_music", role: "host" })];
+  const live = (seq: number) =>
+    world.until(() => {
+      const { status, view } = session.getState();
+      return status === "live" && view?.seq === seq ? true : undefined;
+    });
+  /** What the room grants the host, read off the session as the room reads it. */
+  const granted = () => {
+    const state = session.getState();
+    const me = state.view?.members.find((entry) => entry.id === "a");
+    return state.view && me
+      ? viewerOf(
+          {
+            hostMemberId: state.view.hostMemberId,
+            leaseLost: state.view.leaseLost,
+            live: stands(state),
+            member: me,
+          },
+          links()
+        )
+      : undefined;
+  };
+  session.follow({ jamId: "jam", key: "jam fr" });
+  const first = await world.nextFeed();
+  first.push(snapshot({ members }));
+  await live(5);
+
+  // A command leaves; the player goes to another tab and the stream says so;
+  // only then does the server's refusal of that command land.
+  const refused = session.asking();
+  first.push(LEASE_LOST);
+  first.push(commit(6, { upsertMembers: members }));
+  await live(6);
+  refused();
+  expect(granted()).toMatchObject({
+    canAdd: true,
+    canControl: false,
+    canEdit: true,
+    canInvite: true,
+  });
+
+  // The member takes the player back before another late refusal lands.
+  const late = session.asking();
+  session.takeOver();
+  (await world.nextFeed()).push(snapshot({ members, seq: 7 }));
+  await live(7);
+  late();
+  expect(granted()).toMatchObject({
+    canAdd: true,
+    canControl: true,
+    canEdit: true,
+    canInvite: true,
+  });
+  session.follow(null);
 });
 
 test("a guest has no transport, and a spectator nothing to add or edit, even as the host", () => {
