@@ -188,6 +188,14 @@ export const TransportCommand = z
   .readonly();
 export type TransportCommand = z.infer<typeof TransportCommand>;
 
+// A sample belongs to the millisecond in which it was measured. Validate
+// before flooring so negative fractions cannot enter the timeline.
+export const MeasuredMs = z
+  .number()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER)
+  .transform(Math.floor);
+
 export const SyncReport = z
   .strictObject({
     jamId: id,
@@ -195,7 +203,7 @@ export const SyncReport = z
     sync,
     driftMs: z.number().optional(),
     uncertaintyMs: z.number().nonnegative().optional(),
-    observedAtMs: z.number(),
+    observedAtMs: MeasuredMs,
   })
   .readonly();
 export type SyncReport = z.infer<typeof SyncReport>;

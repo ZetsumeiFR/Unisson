@@ -35,7 +35,7 @@ const checkFreeze = async (rtt: number, offset: number) => {
   clock.advanceTo(request + rtt);
   const observed = request + rtt / 2;
   await runtime.observeSpotify(jamId, hostMemberId, observed, "synced");
-  const due = Math.ceil(observed + 180_000);
+  const due = Math.floor(observed) + 180_000;
   clock.advanceTo(due - 1);
   await runtime.onMatchesResolved(jamId, "none");
   expect((await db.select().from(jam))[0]?.hostMemberId).toBe(hostMemberId);
@@ -64,7 +64,7 @@ const checkFreeze = async (rtt: number, offset: number) => {
   await stream.return?.();
 };
 
-test("K: 201 ms Spotify RTT freezes the second occurrence at 210101 ms and permits resubscription", async () => {
+test("K: 201 ms Spotify RTT freezes the second occurrence at 210100 ms and permits resubscription", async () => {
   await checkFreeze(201, 0);
 });
 
@@ -86,7 +86,7 @@ const checkTransfer = async (offset: number, rtt: number) => {
   };
   await poll(1);
   expect((await guest.jam.get({ jamId })).hostMemberId).toBe(hostMemberId);
-  const due = Math.ceil(start + 480_000 + offset + rtt / 2);
+  const due = Math.floor(start + 300_000 + offset + rtt / 2) + 180_000;
   clock.advanceTo(due - 1);
   expect((await guest.jam.get({ jamId })).hostMemberId).toBe(hostMemberId);
   clock.advanceTo(due);

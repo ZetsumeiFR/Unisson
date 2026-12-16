@@ -6,6 +6,7 @@ import {
   fastForward,
   reduce,
   startEpoch,
+  timelineMs,
 } from "@unisson/sync/authority";
 import { electHost } from "@unisson/sync/election";
 import { projectFollow } from "@unisson/sync/follower";
@@ -14,6 +15,7 @@ import type {
   SyncReport,
   TransportCommand,
 } from "@unisson/sync/protocol";
+import { MeasuredMs } from "@unisson/sync/protocol";
 import {
   createJam,
   endJam,
@@ -117,7 +119,7 @@ export const createJamRuntime = <Handle>({
     });
   // Session deletion must also close streams still awaiting their first DB read.
   const sessionTurn = createExecutor();
-  const now = () => Math.floor(clock.now());
+  const now = () => timelineMs(Math.floor(clock.now()));
 
   const install = (room: Room, { state, effects }: Turn): void => {
     const { jamId } = state;
@@ -488,7 +490,7 @@ export const createJamRuntime = <Handle>({
     room: Room,
     memberId: string,
     release: () => boolean,
-    at = clock.now()
+    at = now()
   ) =>
     run(room.state.jamId, async () => {
       const { jamId } = room.state;
@@ -545,6 +547,9 @@ export const createJamRuntime = <Handle>({
     report?: { sessionId: string; input: SyncReport }
   ) =>
     run(jamId, async () => {
+      if (report && report.input.observedAtMs > now()) {
+        throw new ORPCError("BAD_REQUEST");
+      }
       const { room, member, at } = await memberRoom(jamId, userId, {
         sessionId: report?.sessionId,
         leaseId: report?.input.leaseId,
@@ -574,10 +579,12 @@ export const createJamRuntime = <Handle>({
     sync: Member["sync"]
   ) =>
     run(jamId, async () => {
-      // Check causality at the measurement's precision. Flooring here makes
-      // a same-tick observation appear to come from the future.
-      const at = clock.now();
-      const room = await roomFor(jamId, Math.floor(at));
+      const at = now();
+      const measured = MeasuredMs.parse(serverObservedAtMs);
+      if (measured > at) {
+        throw new ORPCError("BAD_REQUEST");
+      }
+      const room = await roomFor(jamId, at);
       const member = room.state.members.find((m) => m.id === memberId);
       if (member?.provider === "spotify" && member.follow === "on") {
         await apply(room, fastForward(room.state, at));
@@ -590,7 +597,7 @@ export const createJamRuntime = <Handle>({
               op: "presence",
               memberId,
               openStreams: member.openStreams,
-              serverObservedAtMs,
+              serverObservedAtMs: measured,
               sync,
             },
             at
@@ -630,7 +637,7 @@ export const createJamRuntime = <Handle>({
     ) => (await mutate(jamId, write, access)).result,
     onMatchesResolved,
     rehydrate,
-    now: () => clock.now(),
+    now,
     subscribe: (
       jamId: string,
       userId: string,

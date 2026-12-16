@@ -9,14 +9,12 @@ import { add, advance, move, remove } from "./queue";
 
 const OBSERVATION_MS = 60_000;
 
-// Durable timeline values use whole milliseconds. Round activity up, never
-// down: an odd-RTT midpoint must not shorten either D16 grace window.
+// Ingestion owns quantization. Persistence must never move a deadline.
 export const timelineMs = (value: number) => {
-  const ms = Math.ceil(value);
-  if (!Number.isSafeInteger(ms)) {
-    throw new RangeError("Timeline milliseconds must be finite and safe");
+  if (!Number.isSafeInteger(value)) {
+    throw new RangeError("Timeline milliseconds must be safe integers");
   }
-  return ms;
+  return value;
 };
 
 export interface RoomMember extends Omit<Member, "online" | "role"> {
@@ -98,11 +96,11 @@ const presence = (
     : member;
   let { activeUntilMs } = member;
   if (member.openStreams > 0 && openStreams === 0) {
-    activeUntilMs = Math.max(timelineMs(now), activeUntilMs);
+    activeUntilMs = Math.max(now, activeUntilMs);
   }
   if (member.provider === "spotify") {
     if (follow !== "on" || ["blocked", "needsDevice"].includes(sync)) {
-      activeUntilMs = Math.min(timelineMs(now), activeUntilMs);
+      activeUntilMs = Math.min(now, activeUntilMs);
     } else if (
       serverObservedAtMs !== undefined &&
       serverObservedAtMs <= now &&
@@ -110,7 +108,7 @@ const presence = (
     ) {
       activeUntilMs = Math.max(
         activeUntilMs,
-        timelineMs(serverObservedAtMs) + OBSERVATION_MS
+        serverObservedAtMs + OBSERVATION_MS
       );
     }
   }
@@ -128,7 +126,7 @@ const leave = (room: RoomState, member: RoomMember, now: number): RoomState => {
     members,
     lastDepartureMs: Math.max(
       room.lastDepartureMs ?? Number.NEGATIVE_INFINITY,
-      Math.min(timelineMs(now), activeUntil(member))
+      Math.min(now, activeUntil(member))
     ),
   };
 };
