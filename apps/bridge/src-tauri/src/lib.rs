@@ -13,6 +13,13 @@ const TICK_EVENT: &str = "bridge://tick";
 const PAIR_REQUESTED_EVENT: &str = "bridge://pair-requested";
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
 
+#[tauri::command]
+fn device_name() -> String {
+  std::env::var("COMPUTERNAME")
+    .or_else(|_| std::env::var("HOSTNAME"))
+    .unwrap_or_else(|_| "Mon PC".to_owned())
+}
+
 fn show_status_window(app: &AppHandle) -> tauri::Result<()> {
   if let Some(window) = app.get_webview_window(STATUS_WINDOW) {
     window.show()?;
@@ -78,7 +85,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         }
       }
       "pair" => {
-        log::info!("pairing requested from tray");
+        if let Err(error) = show_status_window(app) {
+          log::error!("status window failed: {error}");
+          return;
+        }
         if let Err(error) = app.emit_to(MAIN_WINDOW, PAIR_REQUESTED_EVENT, ()) {
           log::error!("pairing request emit failed: {error}");
         }
@@ -128,6 +138,8 @@ pub fn run() {
     .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
     .plugin(tauri_plugin_store::Builder::new().build())
     .plugin(tauri_plugin_http::init())
+    .plugin(tauri_plugin_opener::init())
+    .invoke_handler(tauri::generate_handler![device_name])
     .setup(|app| {
       build_tray(app.handle())?;
       start_tick(app.handle().clone());

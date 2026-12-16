@@ -1,0 +1,6 @@
+{
+  "identifier": "session",
+  "description": "Only the hidden bridge manages paired sessions",
+  "windows": ["main"],
+  "permissions": ["store:default"]
+}
