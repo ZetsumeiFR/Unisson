@@ -104,6 +104,7 @@ export const createJamRuntime = <Handle>({
   onAdvance = () => undefined,
 }: Options<Handle>) => {
   const rooms = new Map<string, Room>();
+  const connections = new Map<string, AbortController>();
   let spotify: ReturnType<typeof createSpotifyFollower<Handle>> | undefined;
   const serialize = createExecutor();
   const run = <T>(jamId: string, work: () => Promise<T>) =>
@@ -633,8 +634,16 @@ export const createJamRuntime = <Handle>({
     });
 
   return {
-    spotifyConnection: (userId: string, linked: boolean) =>
-      spotify?.connection(userId, linked),
+    spotifyOperation: (userId: string) => {
+      const current = connections.get(userId) ?? new AbortController();
+      connections.set(userId, current);
+      return { signal: current.signal, renewal: spotify?.renewal(userId) };
+    },
+    spotifyConnection: (userId: string, linked: boolean) => {
+      connections.get(userId)?.abort(new ORPCError("CONFLICT"));
+      connections.delete(userId);
+      spotify?.connection(userId, linked);
+    },
     startSpotify: (
       access: SpotifyAccess,
       onReport?: (report: SpotifyReport) => void

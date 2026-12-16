@@ -2,11 +2,13 @@ import { drizzleAdapter } from "@better-auth/drizzle-adapter/relations-v2";
 import type { Database } from "@unisson/db";
 import * as schema from "@unisson/db/schema/auth";
 import { betterAuth } from "better-auth";
+import { refreshSpotify } from "./spotify-renewal";
 
 export interface AuthConfig {
   BETTER_AUTH_SECRET: string;
   BETTER_AUTH_URL: string;
   CORS_ORIGIN: string;
+  SPOTIFY_ACCOUNTS_BASE_URL?: string;
   SPOTIFY_CLIENT_ID?: string;
   SPOTIFY_CLIENT_SECRET?: string;
   SPOTIFY_ENABLED: boolean;
@@ -73,6 +75,11 @@ export function createAuth(
             spotify: {
               clientId: env.SPOTIFY_CLIENT_ID,
               clientSecret: env.SPOTIFY_CLIENT_SECRET,
+              refreshAccessToken: refreshSpotify(
+                env.SPOTIFY_CLIENT_ID,
+                env.SPOTIFY_CLIENT_SECRET,
+                env.SPOTIFY_ACCOUNTS_BASE_URL
+              ),
               disableSignUp: true,
               disableDefaultScope: true,
               scope: [

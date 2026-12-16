@@ -9,9 +9,11 @@ import { protectedProcedure } from "../index";
 import { createAppleDeveloperToken } from "../providers/apple-token";
 import { providerMessages } from "../providers/messages";
 import {
+  currentSpotifyVersion,
   saveSpotifyResult,
   spotifyVersion,
   verifySpotify,
+  withRenewal,
 } from "../providers/spotify-account";
 
 const requireApple = (context: Context) => {
@@ -93,15 +95,31 @@ export const providersRouter = {
       throw new ORPCError("FORBIDDEN");
     }
     const userId = context.session.user.id;
-    const guard = (response?: Response) =>
-      services.spotifyLimit?.(userId, response);
+    const { signal, renewal } = context.runtime.spotifyOperation(userId);
+    const guard = (response?: Response, retry?: number) => {
+      signal.throwIfAborted();
+      services.spotifyLimit?.(userId, response, retry);
+    };
     guard();
-    const token = await services.getSpotifyAccessToken(userId);
-    const version = await spotifyVersion(context.db, userId);
+    const original = await spotifyVersion(context.db, userId);
+    guard();
+    const token = await withRenewal(
+      userId,
+      (_, response, retry) => guard(response, retry),
+      () => services.getSpotifyAccessToken(userId),
+      renewal
+    );
+    const version = await currentSpotifyVersion(
+      context.db,
+      userId,
+      original,
+      signal
+    );
     const result = token
       ? await verifySpotify(token, services.env.spotifyApiBaseUrl, guard)
       : ({ status: "error", errorCode: "SPOTIFY_TOKEN_INVALID" } as const);
-    await saveSpotifyResult(context.db, userId, version, result);
+    await saveSpotifyResult(context.db, userId, version, result, signal);
+    signal.throwIfAborted();
     if (result.status === "error") {
       context.runtime.spotifyConnection(userId, false);
       const code = result.errorCode;
@@ -119,6 +137,7 @@ export const providersRouter = {
     .handler(async ({ context, input }) => {
       const userId = context.session.user.id;
       if (input.provider === "spotify") {
+        context.runtime.spotifyConnection(userId, false);
         await getServices(context).unlinkSpotify(userId);
       }
       await context.db
@@ -129,9 +148,6 @@ export const providersRouter = {
             eq(providerLink.provider, input.provider)
           )
         );
-      if (input.provider === "spotify") {
-        context.runtime.spotifyConnection(userId, false);
-      }
       return { linked: false };
     }),
 };

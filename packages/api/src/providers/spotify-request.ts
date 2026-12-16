@@ -1,14 +1,17 @@
 import { ORPCError } from "@orpc/server";
 import type { Database } from "@unisson/db";
+import type { ProviderCommand } from "@unisson/sync/adapter";
 import { RateLimited } from "@unisson/sync/adapter";
 import { z } from "zod";
+import type { Renewal, SpotifyLimit } from "./spotify-account";
 import {
+  currentSpotifyVersion,
   recordSpotifyFailure,
-  SupersededConnection,
   spotifyVersion,
   verifySpotify,
+  withRenewal,
 } from "./spotify-account";
-import { NeedsDevice } from "./spotify-player";
+import { NeedsDevice, spotifyPlayBody } from "./spotify-player";
 
 export interface SpotifyAccess {
   baseUrl: string;
@@ -17,7 +20,8 @@ export interface SpotifyAccess {
     force?: boolean,
     rejected?: string
   ) => Promise<string | null>;
-  limit: (userId: string, response?: Response) => void;
+  limit: SpotifyLimit;
+  renewal?: () => (event: Renewal) => void;
 }
 
 type Reason =
@@ -39,15 +43,15 @@ const premium = z.object({
 export const spotifyRequest = (
   db: Database,
   userId: string,
-  { baseUrl, getSpotifyAccessToken, limit }: SpotifyAccess,
+  { baseUrl, getSpotifyAccessToken, limit, renewal }: SpotifyAccess,
   now: () => number,
   signal: AbortSignal,
-  beforePut?: (device: string, at: number) => void
+  beforePut?: (device: string, at: number) => ProviderCommand | undefined
 ) => {
-  const guard = (response?: Response) => {
+  const guard = (response?: Response, retry?: number) => {
     signal.throwIfAborted();
     try {
-      limit(userId, response);
+      limit(userId, response, retry);
     } catch (error) {
       if (error instanceof ORPCError && error.code === "TOO_MANY_REQUESTS") {
         throw new RateLimited(error.data.retryAfterMs, { cause: error });
@@ -62,24 +66,23 @@ export const spotifyRequest = (
     if (retry) {
       deferredRetry = token;
     }
-    beforePut?.(url.searchParams.get("device_id") ?? "", at);
+    const action = beforePut?.(url.searchParams.get("device_id") ?? "", at);
+    if (action?.type === "seek") {
+      url.searchParams.set("position_ms", String(action.positionMs));
+    }
     const retried = deferredRetry === token;
     deferredRetry = undefined;
-    return retried;
+    return {
+      retried,
+      body:
+        action?.type === "play"
+          ? spotifyPlayBody(action.ref.providerTrackId, action.positionMs)
+          : undefined,
+    };
   };
   type Version = Awaited<ReturnType<typeof spotifyVersion>>;
-  const currentVersion = async (initial: Version) => {
-    signal.throwIfAborted();
-    const version = await spotifyVersion(db, userId);
-    if (
-      initial?.link !== version?.link ||
-      initial?.linkVersion !== version?.linkVersion ||
-      initial?.credential !== version?.credential
-    ) {
-      throw new SupersededConnection();
-    }
-    return version;
-  };
+  const currentVersion = (initial: Version) =>
+    currentSpotifyVersion(db, userId, initial, signal);
   const credentials = async (rejected?: {
     token: string;
     version: Version;
@@ -89,10 +92,11 @@ export const spotifyRequest = (
       ? rejected.version
       : await spotifyVersion(db, userId);
     guard();
-    const token = await getSpotifyAccessToken(
+    const token = await withRenewal(
       userId,
-      !!rejected,
-      rejected?.token
+      (_, response, retry) => guard(response, retry),
+      () => getSpotifyAccessToken(userId, !!rejected, rejected?.token),
+      renewal?.()
     );
     signal.throwIfAborted();
     if (!rejected) {
@@ -126,12 +130,13 @@ export const spotifyRequest = (
     guard();
     const url = new URL(`/v1/me/player${path}`, baseUrl);
     const start = now();
-    const retried =
+    const { retried, body } =
       init?.method === "PUT"
         ? dispatch(url, start, token, rejected !== undefined)
-        : rejected !== undefined;
+        : { retried: rejected !== undefined, body: undefined };
     const response = await fetch(url, {
       ...init,
+      body: body ?? init?.body,
       headers,
       signal,
     });
@@ -139,10 +144,13 @@ export const spotifyRequest = (
     signal.throwIfAborted();
     switch (response.status) {
       case 401:
-        if (retried) {
-          return block("SPOTIFY_TOKEN_INVALID");
-        }
         await currentVersion(version);
+        if (retried) {
+          if (!version?.credential) {
+            return block("SPOTIFY_TOKEN_INVALID");
+          }
+          throw new SpotifyBlocked("SPOTIFY_TOKEN_INVALID");
+        }
         return send(path, init, { token, version });
       case 403: {
         await currentVersion(version);

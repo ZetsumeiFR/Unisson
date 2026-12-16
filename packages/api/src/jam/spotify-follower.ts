@@ -125,5 +125,6 @@ export const createSpotifyFollower = <Handle>(
   };
   const connection = (id: string, linked: boolean) =>
     accounts.get(id)?.send({ type: "connection", linked });
-  return { update, end, drain, connection };
+  const renewal = (id: string) => accounts.get(id)?.renewal?.();
+  return { update, end, drain, connection, renewal };
 };

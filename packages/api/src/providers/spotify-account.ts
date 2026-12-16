@@ -1,5 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { setTimeout as waitBeforeRetry } from "node:timers/promises";
 import { ORPCError } from "@orpc/server";
 import type { createAuth } from "@unisson/auth";
+import type { RenewalAttempt } from "@unisson/auth/spotify-renewal";
+import { spotifyRenewal } from "@unisson/auth/spotify-renewal";
 import type { Database } from "@unisson/db";
 import { account, user } from "@unisson/db/schema/auth";
 import { providerLink } from "@unisson/db/schema/unisson";
@@ -36,15 +40,40 @@ const limited = (delay: number) =>
     message: providerMessages.SPOTIFY_RATE_LIMITED,
   });
 
+export type Renewal =
+  | { type: "started" | "renewed" | "rejected" }
+  | { type: "backoff"; retryAfterMs: number };
+export const renewalEvents = new AsyncLocalStorage<(event: Renewal) => void>();
+export type SpotifyLimit = (
+  userId: string,
+  response?: Response,
+  retry?: number
+) => void;
+export const withRenewal = async (
+  userId: string,
+  limit: SpotifyLimit | undefined,
+  read: () => Promise<string | null>,
+  notify?: (event: Renewal) => void
+) => {
+  try {
+    return await renewalEvents.run(notify ?? (() => undefined), read);
+  } catch (error) {
+    if (error instanceof ORPCError && error.code === "TOO_MANY_REQUESTS") {
+      limit?.(userId, undefined, error.data.retryAfterMs);
+    }
+    throw error;
+  }
+};
+
 export const createSpotifyLimits = (now: () => number) => {
   const deadlines = new Map<string, number>();
-  return (userId: string, response?: Response) => {
+  return (userId: string, response?: Response, retry?: number) => {
     const at = now();
     const remaining = (deadlines.get(userId) ?? at) - at;
-    if (response?.status === 429) {
+    if (response?.status === 429 || retry !== undefined) {
       const delay = Math.max(
         remaining,
-        retryAfterMs(response.headers.get("Retry-After"), at)
+        retry ?? retryAfterMs(response?.headers.get("Retry-After") ?? null, at)
       );
       deadlines.set(userId, at + delay);
       throw limited(delay);
@@ -143,6 +172,24 @@ export class SupersededConnection extends ORPCError<"CONFLICT", undefined> {
 }
 
 type Version = Awaited<ReturnType<typeof spotifyVersion>>;
+export const currentSpotifyVersion = async (
+  db: Database,
+  userId: string,
+  initial: Version,
+  signal: AbortSignal
+) => {
+  signal.throwIfAborted();
+  const version = await spotifyVersion(db, userId);
+  signal.throwIfAborted();
+  if (
+    initial?.link !== version?.link ||
+    initial?.linkVersion !== version?.linkVersion ||
+    initial?.credential !== version?.credential
+  ) {
+    throw new SupersededConnection();
+  }
+  return version;
+};
 type Verification = Awaited<ReturnType<typeof verifySpotify>>;
 
 export const saveSpotifyResult = async (
@@ -230,38 +277,71 @@ const spotifyAccounts = (db: Database, userId: string) =>
     .where(spotifyAccountFilter(userId))
     .orderBy(desc(account.updatedAt));
 
-const refreshFailure = z.object({
-  body: z.object({
-    code: z.enum([
-      "FAILED_TO_GET_ACCESS_TOKEN",
-      "FAILED_TO_REFRESH_ACCESS_TOKEN",
-      "REFRESH_TOKEN_NOT_FOUND",
-    ]),
-  }),
+const absent = z.object({
+  body: z.object({ code: z.literal("REFRESH_TOKEN_NOT_FOUND") }),
 });
+const renewalFailure = (attempt: RenewalAttempt, error: unknown) => {
+  if (!attempt.current()) {
+    throw new SupersededConnection();
+  }
+  if (attempt.outcome === "invalid_grant" || absent.safeParse(error).success) {
+    renewalEvents.getStore()?.({ type: "rejected" });
+    return null;
+  }
+  const ms = Math.max(
+    250,
+    retryAfterMs(attempt.retryAfter ?? null, Date.now())
+  );
+  renewalEvents.getStore()?.({ type: "backoff", retryAfterMs: ms });
+  throw limited(ms);
+};
 
 const readToken = async (
   db: Database,
   auth: Auth,
   userId: string,
-  force: boolean
+  force: boolean,
+  current: () => boolean
 ) => {
   const [row] = await spotifyAccounts(db, userId).limit(1);
   if (!row) {
     return null;
   }
   const fetchToken = async (retries: number): Promise<string | null> => {
+    const attempt: RenewalAttempt = {
+      current,
+      started: () => renewalEvents.getStore()?.({ type: "started" }),
+    };
     try {
+      if (!current()) {
+        throw new SupersededConnection();
+      }
       const input = { body: { accountId: row.id, userId } };
-      const { accessToken } = force
-        ? await auth.api.refreshToken(input)
-        : await auth.api.getAccessToken(input);
+      const { accessToken } = await spotifyRenewal.run(attempt, async () =>
+        force
+          ? await auth.api.refreshToken(input)
+          : await auth.api.getAccessToken(input)
+      );
+      if (!current()) {
+        throw new SupersededConnection();
+      }
+      if (attempt.outcome === "renewed") {
+        renewalEvents.getStore()?.({ type: "renewed" });
+      }
       return accessToken || null;
     } catch (error) {
-      if (!refreshFailure.safeParse(error).success) {
-        throw error;
+      // Only the legacy 400 temporarily_unavailable has a bounded local
+      // retry sequence. HTTP throttling and upstream failures exit immediately.
+      if (
+        current() &&
+        !renewalEvents.getStore() &&
+        attempt.outcome === "temporary" &&
+        retries > 0
+      ) {
+        await waitBeforeRetry(250 * 2 ** (3 - retries));
+        return fetchToken(retries - 1);
       }
-      return retries > 0 ? fetchToken(retries - 1) : null;
+      return renewalFailure(attempt, error);
     }
   };
   return fetchToken(force ? 0 : 3);
@@ -276,10 +356,13 @@ export const createSpotifyTokenReader = (
     string,
     { force: boolean; request: Promise<string | null> }
   >();
+  const generations = new Map<string, number>();
   const token = (userId: string, force = false, rejected?: string) => {
     if (!enabled) {
       return Promise.resolve(null);
     }
+    const generation = generations.get(userId);
+    const currentGeneration = () => generations.get(userId) === generation;
     const active = pending.get(userId);
     if (active && (!force || active.force)) {
       return active.request;
@@ -289,14 +372,14 @@ export const createSpotifyTokenReader = (
       // currently stored. Join an ordinary read before deciding to rotate it.
       if (force && rejected !== undefined) {
         const current = await (active?.request ??
-          readToken(db, auth, userId, false));
+          readToken(db, auth, userId, false, currentGeneration));
         if (current !== rejected) {
           return current;
         }
       } else if (active) {
         await active.request;
       }
-      return readToken(db, auth, userId, force);
+      return readToken(db, auth, userId, force, currentGeneration);
     };
     const request = read().finally(() => {
       if (pending.get(userId)?.request === request) {
@@ -307,7 +390,10 @@ export const createSpotifyTokenReader = (
     return request;
   };
   return Object.assign(token, {
-    disconnect: (id: string) => pending.delete(id),
+    disconnect: (id: string) => {
+      generations.set(id, (generations.get(id) ?? 0) + 1);
+      pending.delete(id);
+    },
   });
 };
 

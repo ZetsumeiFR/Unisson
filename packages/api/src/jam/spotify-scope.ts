@@ -10,7 +10,12 @@ import type { FollowerMemory } from "@unisson/sync/follower";
 import { decide } from "@unisson/sync/follower";
 import { positionAt } from "@unisson/sync/playback";
 import type { Binding, Member } from "@unisson/sync/protocol";
-import { createSpotifyPlayer, NeedsDevice } from "../providers/spotify-player";
+import type { Renewal } from "../providers/spotify-account";
+import {
+  createSpotifyPlayer,
+  discoverDevice,
+  NeedsDevice,
+} from "../providers/spotify-player";
 import type { SpotifyAccess } from "../providers/spotify-request";
 import { SpotifyBlocked, spotifyRequest } from "../providers/spotify-request";
 import { view } from "./room-streams";
@@ -46,13 +51,18 @@ type Input =
   | { type: "target"; key: symbol; target: Target; resolved: boolean }
   | { type: "connection"; linked: boolean };
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
+interface Reading {
+  device?: Outcome<string>;
+  sample: Observation | null;
+}
 type Event =
   | Input
+  | { type: "renewal"; outcome: Renewal }
   | { type: "timer"; sequence: number }
   | { type: "binding"; key: symbol; result: Outcome<Binding | null> }
   | {
       type: "reading";
-      result: Outcome<Observation | null>;
+      result: Outcome<Reading>;
       recipients: Set<symbol>;
     }
   | { type: "dispatch"; key: symbol; device: string; at: number }
@@ -64,7 +74,13 @@ interface Stamp {
 }
 interface Listener {
   binding?: Binding | null;
-  command?: { id: number; decision: Decision; sent?: number; revision: number };
+  command?: {
+    id: number;
+    decision: Decision;
+    sent?: number;
+    revision: number;
+    atDispatch: (at: number) => Decision;
+  };
   controller: AbortController;
   jamId: string;
   key: symbol;
@@ -113,7 +129,14 @@ export const createSpotifyScope = <Handle>(
   userId: string,
   options: ScopeOptions<Handle>
 ) => {
-  const { db, access, now, scheduler, track } = options;
+  const { db, now, scheduler, track } = options;
+  const access: SpotifyAccess = {
+    ...options.access,
+    renewal: () => {
+      const ticket = stamp();
+      return (outcome) => send({ type: "renewal", outcome }, ticket);
+    },
+  };
   const listeners = new Map<symbol, Listener>();
   const devices = new Map<string, number>();
   const queue: { event: Event; stamp: Stamp }[] = [];
@@ -124,6 +147,7 @@ export const createSpotifyScope = <Handle>(
   let commandId = 0;
   let sequence = 0;
   let backoff = 0;
+  let renewalDeadline = 0;
   let lastRead = -NEVER;
   let reading: Stamp | undefined;
   let cancel: (() => void) | undefined;
@@ -218,6 +242,14 @@ export const createSpotifyScope = <Handle>(
     if (event.at < available) {
       throw new Deferred(available);
     }
+    // Discovery and token acquisition are not part of the player effect.
+    // Re-evaluate the same immutable proposal at the physical send time.
+    const issued = m.command.atDispatch(event.at);
+    if (issued.actions[0]?.type !== m.command.decision.actions[0]?.type) {
+      throw new Deferred(event.at + 1);
+    }
+    m.command.decision = issued;
+    m.wake = issued.wakeAtMs ?? NEVER;
     devices.set(
       event.device,
       event.at + m.player.capabilities.minCommandIntervalMs
@@ -230,6 +262,7 @@ export const createSpotifyScope = <Handle>(
         const m = listeners.get(key);
         signal.throwIfAborted();
         send({ type: "dispatch", key, device, at }, stamp(m));
+        return m?.command?.decision.actions[0];
       })
     );
   const resolve = (m: Listener) => {
@@ -289,12 +322,20 @@ export const createSpotifyScope = <Handle>(
       if (sample.track) {
         m.missingSince = undefined;
       }
-      publish(m, decision.sync, sample);
+      publish(
+        m,
+        m.missingSince === undefined ? decision.sync : "needsDevice",
+        sample
+      );
       if (m.verification && !m.memory.pending && !m.memory.missingReport) {
         m.verification = undefined;
       }
     }
-    if (sample !== undefined && m.verification && m.verification.due <= now()) {
+    if (
+      sample !== undefined &&
+      m.verification &&
+      m.verification.due <= (sample?.measuredAtMs ?? now())
+    ) {
       m.verification.due = now() + 10_000;
     }
   };
@@ -302,26 +343,30 @@ export const createSpotifyScope = <Handle>(
     if (m.stopped || m.command || (m.binding === undefined && !sample)) {
       return;
     }
-    const decision = decide(
-      {
-        playback: m.target,
-        binding: m.binding ?? null,
-        clock,
-        awaitingObservation:
-          !!reading ||
-          m.binding === undefined ||
-          now() < Math.max(m.retry, backoff),
-      },
-      sample === undefined ? [] : [sample],
-      m.player.capabilities,
-      m.memory,
-      now()
-    );
+    const target = {
+      playback: m.target,
+      binding: m.binding ?? null,
+      clock,
+      awaitingObservation:
+        !!reading ||
+        m.binding === undefined ||
+        now() < Math.max(m.retry, backoff),
+    };
+    const { memory, player } = m;
+    const atDispatch = (at: number) =>
+      decide(
+        target,
+        sample === undefined ? [] : [sample],
+        player.capabilities,
+        memory,
+        at
+      );
+    const decision = atDispatch(now());
     record(m, decision, sample);
     const [action] = decision.actions;
     if (action) {
       commandId += 1;
-      m.command = { id: commandId, decision, revision: m.revision };
+      m.command = { id: commandId, decision, revision: m.revision, atDispatch };
       effect(stamp(m), execute(m.player, action), (result) => ({
         type: "ack",
         key: m.key,
@@ -338,7 +383,7 @@ export const createSpotifyScope = <Handle>(
       m.verification ??= { id: commandId, due: m.wake };
     }
     m.stopped = decision.sync === "diverged";
-    if (!(sample || reading)) {
+    if (!(sample || reading) && m.missingSince === undefined) {
       publish(m, decision.sync);
     }
   };
@@ -377,6 +422,40 @@ export const createSpotifyScope = <Handle>(
     }
   };
 
+  const failedRead = (m: Listener, error: unknown) => {
+    fail(m, error);
+    if (renewalDeadline > now() && m.binding) {
+      m.regular = renewalDeadline;
+    }
+    if (m.verification) {
+      m.verification.due = m.retry;
+    }
+  };
+  const observe = async (): Promise<Reading> => {
+    const sample = await poll(reader);
+    if (sample?.phase !== "paused" || sample.track) {
+      return { sample };
+    }
+    // A 204 describes an empty player, not whether a device is available.
+    // Probe once for all listeners; a failed probe must not erase the GET.
+    try {
+      const value = await discoverDevice(
+        spotifyRequest(db, userId, access, now, controller.signal)
+      );
+      return { sample, device: { ok: true, value } as const };
+    } catch (error) {
+      return { sample, device: { ok: false, error } as const };
+    }
+  };
+  const acceptReading = (m: Listener, { sample, device }: Reading) => {
+    if (device?.ok) {
+      m.missingSince = undefined;
+      m.retry = 0;
+    } else if (device) {
+      failedRead(m, device.error);
+    }
+    evaluate(m, sample);
+  };
   const finishRead = (
     event: Extract<Event, { type: "reading" }>,
     ticket: Stamp
@@ -392,12 +471,9 @@ export const createSpotifyScope = <Handle>(
       }
       m.regular = m.binding ? now() + cadence(m) : NEVER;
       if (event.result.ok) {
-        evaluate(m, event.result.value);
+        acceptReading(m, event.result.value);
       } else {
-        fail(m, event.result.error);
-        if (m.verification) {
-          m.verification.due = m.retry;
-        }
+        failedRead(m, event.result.error);
       }
     }
   };
@@ -433,7 +509,7 @@ export const createSpotifyScope = <Handle>(
       const recipients = new Set(
         active.filter((m) => m.binding || m.verification).map((m) => m.key)
       );
-      effect(reading, poll(reader), (result) => ({
+      effect(reading, observe(), (result) => ({
         type: "reading",
         recipients,
         result,
@@ -543,6 +619,14 @@ export const createSpotifyScope = <Handle>(
       m.binding === undefined ||
       event.target.currentItemId !== m.target.currentItemId;
     m.target = event.target;
+    if (
+      m.missingSince !== undefined &&
+      m.target.status === "playing" &&
+      !m.stopped
+    ) {
+      m.retry = 0;
+      m.regular = Math.min(m.regular, now() + cadence(m));
+    }
     revision += 1;
     m.revision = revision;
     m.wake = now();
@@ -552,8 +636,18 @@ export const createSpotifyScope = <Handle>(
       evaluate(m);
     }
   };
+  const renew = (outcome: Renewal) => {
+    if (outcome.type === "backoff") {
+      backoff = Math.max(backoff, now() + outcome.retryAfterMs);
+      renewalDeadline = backoff;
+    } else if (outcome.type === "renewed") {
+      renewalDeadline = 0;
+    }
+  };
   const reduce = (event: Event, ticket: Stamp) => {
     switch (event.type) {
+      case "renewal":
+        return renew(event.outcome);
       case "join":
         return join(event);
       case "connection":
@@ -599,5 +693,5 @@ export const createSpotifyScope = <Handle>(
         return event satisfies never;
     }
   };
-  return { send: (event: Input) => send(event) };
+  return { send: (event: Input) => send(event), renewal: access.renewal };
 };

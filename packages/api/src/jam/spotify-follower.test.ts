@@ -205,14 +205,131 @@ const starts = ({ calls, times }: Fixture, path: string) =>
       new URL(calls[index]?.url ?? "").pathname === `/v1/me/player${path}`
   );
 
-const earlyRead = async (lead: number, effect: number) => {
+const memberSync = async ({ host, jamId, hostMemberId }: Fixture) => {
+  const stream = await host.jam.subscribe({ jamId });
+  const frame = ServerEvent.parse((await stream.next()).value);
+  await stream.return?.();
+  if (frame.type !== "snapshot") {
+    throw new Error("Missing runtime snapshot");
+  }
+  return frame.members.find((m) => m.id === hostMemberId)?.sync;
+};
+const deviceRun = async (
+  first404: boolean,
+  cycles: number,
+  rejoin: boolean
+) => {
+  const room = await fixture();
+  const { clock, host, jamId, responses, scenario } = room;
+  const stream = await host.jam.subscribe({ jamId });
+  await stream.next();
+  const zero = clock.now();
+  const step = await room.launch();
+  await step(2250);
+  await edit(room, "pause");
+  await step(0);
+  await step(2250);
+  await scenario("no-device");
+  const empty = () => new Response(null, { status: 204 });
+  if (!first404) {
+    responses.set("/v1/me/player", empty);
+  }
+  await step(30_000);
+  const initial = await memberSync(room);
+  responses.set("/v1/me/player", empty);
+  const advance = async (left: number): Promise<void> => {
+    if (left > 0) {
+      await step(30_000);
+      await advance(left - 1);
+    }
+  };
+  await advance(cycles);
+  const missing = await memberSync(room);
+  const lastPoll = (starts(room, "").at(-1) ?? 0) - zero;
+  responses.clear();
+  await scenario("ok");
+  const restored = clock.now();
+  if (rejoin) {
+    await host.jam.rejoin({ jamId });
+    await step(0);
+  }
+  await edit(room, "play");
+  await step(0);
+  await step(2250);
+  await step(7750);
+  const recovered = await memberSync(room);
+  const audible = await audio(room);
+  await stream.return?.();
+  return {
+    initial,
+    missing,
+    lastPoll,
+    recovered,
+    audible,
+    delay: (starts(room, "/play").at(-1) ?? 0) - restored,
+  };
+};
+
+test("T22-DEVICE 404 then 204 until 664500 retains needsDevice and rejoin resumes", async () => {
+  const result = await deviceRun(true, 21, true);
+  expect(result.initial).toBe("needsDevice");
+  expect(result.missing).toBe("needsDevice");
+  expect(result.lastPoll).toBe(604_500);
+  expect(result.delay).toBe(0);
+  expect(result.audible).toBe(true);
+  expect(result.recovered).toBe("syncing");
+});
+
+test.each([true, false])(
+  "explorer4 device returns while playing without a host edit first404=%s",
+  async (first404) => {
+    const room = await fixture();
+    const { launch, clock, scenario, network, baseUrl, responses, calls } =
+      room;
+    const step = await launch();
+    await step(2250);
+    await step(5000);
+    await network(`${baseUrl}/v1/me/player/pause`, {
+      method: "PUT",
+      headers: { Authorization: "Bearer host" },
+    });
+    await scenario("no-device");
+    if (!first404) {
+      responses.set("/v1/me/player", () => new Response(null, { status: 204 }));
+    }
+    await step(5000);
+    expect(await memberSync(room)).toBe("needsDevice");
+    responses.clear();
+    await scenario("ok");
+    const returned = clock.now();
+    await step(10_000);
+    expect(await audio(room)).toBe(true);
+    expect(starts(room, "/play").at(-1)).toBe(returned + 10_000);
+    expect(await calls.at(-1)?.json()).toMatchObject({
+      uris: [`spotify:track:${trackId}`],
+    });
+    await step(2250);
+    expect(await memberSync(room)).not.toBe("needsDevice");
+  }
+);
+
+const earlyRead = async (lead: number, effect: number, discovery = 0) => {
   const room = await fixture();
   const { host, jamId, clock, responses, calls, network, reports } = room;
   await host.jam.command(play(jamId));
   await edit(room, "pause");
   const step = await room.follow();
-  await step(30_000 - lead);
-  const start = clock.now();
+  await step(30_000 - lead - discovery);
+  const start = clock.now() + discovery;
+  if (discovery) {
+    responses.set("/v1/me/player/devices", () => {
+      responses.delete("/v1/me/player/devices");
+      clock.advanceTo(start);
+      return Response.json({
+        devices: [{ id: "D", is_active: true, is_restricted: false }],
+      });
+    });
+  }
   responses.set(
     "/v1/me/player/play",
     () => new Response(null, { status: 204 })
@@ -227,6 +344,7 @@ const earlyRead = async (lead: number, effect: number) => {
   await edit(room, "pause");
   await step(100);
   await step(effect - lead);
+  const launch = await playRequest.clone().json();
   await network(playRequest);
   const landed = await audio(room);
   await step(2250 - effect);
@@ -235,12 +353,22 @@ const earlyRead = async (lead: number, effect: number) => {
   await step(10_000 + lead - 100 - 4500);
   return {
     landed,
+    launch,
     running,
     atLimit: await audio(room),
     polls: starts(room, "").map((t) => t - start),
     measured: reports.filter((report) => report.measured !== undefined).length,
   };
 };
+
+test("T22-VERIFY discovery 25500 to 28100 preserves verification and pause at 30350", async () => {
+  const result = await earlyRead(1900, 1950, 2600);
+  expect(result.launch).toMatchObject({ position_ms: 3100 });
+  expect(result.landed).toBe(true);
+  expect(result.polls).toEqual([1900, 2250, 4500]);
+  expect(result.running).toBe(false);
+  expect(result.atLimit).toBe(false);
+});
 
 test("T22-VERIFY the 30000 pre-effect GET preserves launch verification at 31850", async () => {
   const result = await earlyRead(400, 500);
@@ -342,13 +470,16 @@ const connectPlayer = async (room: Fixture, notify: boolean) => {
         },
         getSpotifyAccessToken: read,
         spotifyLimit: limit,
-        unlinkSpotify: (id) => unlinkSpotify(db, id),
+        unlinkSpotify: async (id) => {
+          read.disconnect(id);
+          await unlinkSpotify(db, id);
+        },
       },
     },
   });
-  const link = async (id: string) => {
+  const link = async (id: string, localId = id) => {
     await db.insert(account).values({
-      id,
+      id: localId,
       userId: "host",
       providerId: "spotify",
       accountId: id,
@@ -360,6 +491,266 @@ const connectPlayer = async (room: Fixture, notify: boolean) => {
   await link("host");
   return { read, link, providers };
 };
+
+const expireHost = () =>
+  db
+    .update(account)
+    .set({ accessTokenExpiresAt: new Date(0) })
+    .where(eq(account.id, "host"));
+const renewalResponse = (status: number, seconds: number) => {
+  if (status === 200) {
+    return Response.json({
+      access_token: "host",
+      expires_in: 3600,
+      token_type: "Bearer",
+    });
+  }
+  return Response.json(
+    { error: status === 400 ? "invalid_grant" : "temporarily_unavailable" },
+    {
+      status,
+      headers: { "Retry-After": String(seconds) },
+    }
+  );
+};
+
+const renewalRun = async (
+  forced: boolean,
+  status: number,
+  seconds: number,
+  failures = 1
+) => {
+  const room = await fixture(forced);
+  const { clock, responses, calls, reports, limit } = room;
+  const { providers } = await connectPlayer(room, true);
+  const start = clock.now();
+  const step = await room.launch();
+  await step(250);
+  await step(2000);
+  await step(5000);
+  const rotations: number[] = [];
+  if (forced) {
+    responses.set("/v1/me/player", () => new Response(null, { status: 401 }));
+  } else {
+    await expireHost();
+  }
+  responses.set("/api/token", () => {
+    rotations.push(clock.now() - start);
+    if (rotations.length > failures || status === 200) {
+      responses.delete("/v1/me/player");
+      return renewalResponse(200, seconds);
+    }
+    return renewalResponse(status, seconds);
+  });
+  await step(5000);
+  const first = (await providers.status()).spotify;
+  const blocked = reports.some((r) => r.sync === "blocked");
+  const unexpected: string[] = [];
+  const retry = async (left: number): Promise<void> => {
+    if (!left) {
+      return;
+    }
+    const before = calls.length;
+    await step(seconds * 1000 - 1);
+    unexpected.push(
+      ...calls.slice(before).map((request) => new URL(request.url).pathname)
+    );
+    await step(1);
+    await retry(left - 1);
+  };
+  let suspended = false;
+  if (status >= 429) {
+    try {
+      limit("host");
+    } catch {
+      suspended = true;
+    }
+    await retry(failures);
+  }
+  const accountRows = await db
+    .select({ id: account.id })
+    .from(account)
+    .where(eq(account.providerId, "spotify"));
+  return {
+    first,
+    rotations,
+    blocked,
+    suspended,
+    unexpected,
+    accountRows,
+    sync: reports.at(-1)?.sync,
+    measured: reports.at(-1)?.measured,
+    start,
+  };
+};
+
+test("T22-429 expired token at 12250 backs off to 17250 without unlinking", async () => {
+  const result = await renewalRun(false, 429, 5);
+  expect(result.rotations).toEqual([12_250, 17_250]);
+  expect(result.suspended).toBe(true);
+  expect(result.first).toMatchObject({ linked: true, errorCode: null });
+  expect(result.accountRows).toHaveLength(1);
+  expect(result.blocked).toBe(false);
+  expect(result.measured).toBe(result.start + 17_250);
+});
+
+const heldVerification = async (
+  stage: "renewal" | "profile",
+  replacement: "none" | "new" | "reuse",
+  status: number
+) => {
+  const room = await fixture();
+  const { clock, responses, calls } = room;
+  const { providers, read, link } = await connectPlayer(room, true);
+  const start = clock.now();
+  const held = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const path = stage === "renewal" ? "/api/token" : "/v1/me";
+  if (stage === "renewal") {
+    await expireHost();
+  }
+  responses.set(path, () => {
+    started.resolve();
+    return held.promise;
+  });
+  const previous = Promise.allSettled([providers.verifySpotify()]);
+  await started.promise;
+  clock.advanceTo(start + 100);
+  await providers.unlink({ provider: "spotify" });
+  responses.clear();
+  clock.advanceTo(start + 200);
+  if (replacement !== "none") {
+    await link("new-host", replacement === "reuse" ? "host" : "new-host");
+  }
+  const before = calls.length;
+  responses.set("/v1/me", () => new Response(null, { status: 401 }));
+  clock.advanceTo(start + 500);
+  held.resolve(
+    stage === "renewal"
+      ? renewalResponse(status, 5)
+      : Response.json({ id: "old-profile" }, { status })
+  );
+  const [outcome] = await previous;
+  return {
+    outcome,
+    token: await read("host"),
+    status: (await providers.status()).spotify,
+    extra: calls.length - before,
+  };
+};
+
+test("T22-UNLINK held renewal at 0 cannot send a stale profile denial after relink at 200", async () => {
+  const result = await heldVerification("renewal", "new", 200);
+  expect(result.outcome).toMatchObject({
+    status: "rejected",
+    reason: { code: "CONFLICT" },
+  });
+  expect(result.token).toBe("new-host");
+  expect(result.status).toMatchObject({
+    linked: true,
+    displayName: "new-host",
+    errorCode: null,
+  });
+  expect(result.extra).toBe(0);
+});
+
+const limits4 = [false, true].flatMap((forced) =>
+  [429, 503].flatMap((status) =>
+    [1, 5].flatMap((seconds) =>
+      [1, 2].map((failures) => ({ forced, status, seconds, failures }))
+    )
+  )
+);
+test.each(limits4)(
+  "explorer4 renewal forced=$forced status=$status delay=$seconds failures=$failures",
+  async ({ forced, status, seconds, failures }) => {
+    const result = await renewalRun(forced, status, seconds, failures);
+    expect(result.first).toMatchObject({ linked: true, errorCode: null });
+    expect(result.accountRows).toHaveLength(1);
+    expect(result.blocked).toBe(false);
+    expect(result.suspended).toBe(true);
+    expect(result.unexpected).toEqual([]);
+    expect(result.rotations).toEqual(
+      Array.from(
+        { length: failures + 1 },
+        (_, i) => 12_250 + i * seconds * 1000
+      )
+    );
+    expect(result.measured).toBe(
+      result.start + 12_250 + failures * seconds * 1000
+    );
+  }
+);
+test.each(
+  [false, true].flatMap((forced) =>
+    [200, 400].map((status) => ({ forced, status }))
+  )
+)(
+  "explorer4 definitive forced=$forced status=$status",
+  async ({ forced, status }) => {
+    const result = await renewalRun(forced, status, 1);
+    expect(result.rotations).toEqual([12_250]);
+    expect(result.first.linked).toBe(status === 200);
+    expect(result.blocked).toBe(status === 400);
+    expect(result.accountRows).toHaveLength(status === 400 ? 0 : 1);
+  }
+);
+
+const cold4 = [2599, 2600, 4600].flatMap((discovery) =>
+  [400, 1900].map((lead) => ({ discovery, lead }))
+);
+test.each(cold4)(
+  "explorer4 cold discovery=$discovery lead=$lead",
+  async ({ discovery, lead }) => {
+    const result = await earlyRead(lead, lead + 50, discovery);
+    expect(result.launch).toMatchObject({ position_ms: discovery + 500 });
+    expect(result.polls).toEqual([lead, 2250, 4500]);
+    expect(result.running).toBe(false);
+    expect(result.measured).toBe(result.polls.length);
+  }
+);
+
+const devices4 = [true, false].flatMap((first404) =>
+  [true, false].flatMap((rejoin) =>
+    (rejoin ? [1, 2, 21] : [1, 2]).map((cycles) => ({
+      first404,
+      cycles,
+      rejoin,
+    }))
+  )
+);
+test.each(devices4)(
+  "explorer4 recovery first404=$first404 cycles=$cycles rejoin=$rejoin",
+  async ({ first404, cycles, rejoin }) => {
+    const result = await deviceRun(first404, cycles, rejoin);
+    expect(result.initial).toBe("needsDevice");
+    expect(result.missing).toBe("needsDevice");
+    expect(result.delay).toBeGreaterThanOrEqual(0);
+    expect(result.delay).toBeLessThanOrEqual(10_000);
+    expect(result.audible).toBe(true);
+    expect(result.recovered).not.toBe("needsDevice");
+  }
+);
+const held4 = (["renewal", "profile"] as const).flatMap((stage) =>
+  (["none", "new", "reuse"] as const).flatMap((replacement) =>
+    [200, 400, 401, 429, 503].map((status) => ({ stage, replacement, status }))
+  )
+);
+test.each(held4)(
+  "explorer4 generation stage=$stage replacement=$replacement status=$status",
+  async ({ stage, replacement, status }) => {
+    const result = await heldVerification(stage, replacement, status);
+    const linked = replacement !== "none";
+    expect(result.token).toBe(linked ? "new-host" : null);
+    expect(result.status).toMatchObject({
+      linked,
+      displayName: linked ? "new-host" : null,
+      errorCode: null,
+    });
+    expect(result.extra).toBe(0);
+    expect(result.outcome?.status).toBe("rejected");
+  }
+);
 
 const replaceDuringRetry = async (
   gap: number,
@@ -572,9 +963,12 @@ test("T22-POLL two paused rooms started 15 s apart share one 30 s cadence", asyn
   await step(0);
   await step(15_000);
   await step(15_000);
-  expect(calls).toHaveLength(1);
+  const paths = () => calls.map((call) => new URL(call.url).pathname);
+  const pair = ["/v1/me/player", "/v1/me/player/devices"];
+  expect(paths()).toEqual(pair);
   await step(15_000);
-  expect(calls).toHaveLength(2);
+  expect(paths()).toEqual([...pair, ...pair]);
+  expect(starts(room, "")).toEqual([1_030_000, 1_060_000]);
   expect(reports.filter((report) => report.measured)).toHaveLength(4);
 });
 
@@ -595,7 +989,12 @@ test("T22-POLL short Retry-After does not accelerate a paused poll", async () =>
   await step(19_999);
   expect(calls).toHaveLength(1);
   await step(1);
-  expect(calls).toHaveLength(2);
+  expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
+    "/v1/me/player",
+    "/v1/me/player",
+    "/v1/me/player/devices",
+  ]);
+  expect(starts(room, "")).toEqual([1_030_000, 1_060_000]);
 });
 
 test.each(["discovery", "token"])(

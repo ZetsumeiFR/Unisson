@@ -43,6 +43,26 @@ const phaseOf = (state: z.infer<typeof playback>): Observation["phase"] => {
 
 export class NeedsDevice extends Error {}
 
+export const spotifyPlayBody = (id: string, positionMs: number) =>
+  JSON.stringify({
+    uris: [`spotify:track:${id}`],
+    position_ms: positionMs,
+  });
+
+export const discoverDevice = async (request: SpotifyRequest) => {
+  const { response } = await request("/devices");
+  const available = devices
+    .parse(await response.json())
+    .devices.filter((entry) => entry.id && !entry.is_restricted);
+  const active = available.find((entry) => entry.is_active);
+  const id = (active ?? (available.length === 1 ? available[0] : undefined))
+    ?.id;
+  if (!id) {
+    throw new NeedsDevice();
+  }
+  return id;
+};
+
 export const createSpotifyPlayer = (
   request: SpotifyRequest
 ): ProviderAdapter => {
@@ -52,18 +72,8 @@ export const createSpotifyPlayer = (
     if (remembered) {
       return remembered;
     }
-    const { response } = await request("/devices");
-    const available = devices
-      .parse(await response.json())
-      .devices.filter((entry) => entry.id && !entry.is_restricted);
-    const active = available.find((entry) => entry.is_active);
-    const id = (active ?? (available.length === 1 ? available[0] : undefined))
-      ?.id;
-    if (!id) {
-      throw new NeedsDevice();
-    }
-    remembered = id;
-    return id;
+    remembered = await discoverDevice(request);
+    return remembered;
   };
   const send: SpotifyRequest = async (path, init) => {
     try {
@@ -120,13 +130,7 @@ export const createSpotifyPlayer = (
       reportsState: true,
     },
     play: (ref, positionMs) =>
-      put(
-        "play",
-        JSON.stringify({
-          uris: [`spotify:track:${ref.providerTrackId}`],
-          position_ms: positionMs,
-        })
-      ),
+      put("play", spotifyPlayBody(ref.providerTrackId, positionMs)),
     pause: () => put("pause"),
     seek: (positionMs) => put("seek", undefined, positionMs),
     observe,
