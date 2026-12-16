@@ -59,8 +59,8 @@ export const snapPosition = (ms: number, grid: number, duration: number) =>
 export class RateLimited extends Error {
   override readonly name = "RateLimited";
   readonly retryAfterMs: number;
-  constructor(retryAfterMs: number) {
-    super("Provider returned HTTP 429");
+  constructor(retryAfterMs: number, options?: ErrorOptions) {
+    super("Provider returned HTTP 429", options);
     this.retryAfterMs = retryAfterMs;
   }
 }

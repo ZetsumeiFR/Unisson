@@ -89,9 +89,12 @@ export const providersRouter = {
       throw new ORPCError("FORBIDDEN");
     }
     const userId = context.session.user.id;
+    const guard = (response?: Response) =>
+      services.spotifyLimit?.(userId, response);
+    guard();
     const token = await services.getSpotifyAccessToken(userId);
     const result = token
-      ? await verifySpotify(token, services.env.spotifyApiBaseUrl)
+      ? await verifySpotify(token, services.env.spotifyApiBaseUrl, guard)
       : ({ status: "error", errorCode: "SPOTIFY_TOKEN_INVALID" } as const);
     const values = {
       externalId: null,

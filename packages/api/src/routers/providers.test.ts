@@ -438,6 +438,30 @@ test("429 exposes Retry-After in milliseconds and preserves the verified link", 
   );
 });
 
+test("player 401 forces a single shared refresh before token expiry", async () => {
+  const { userId } = await signUp();
+  await insertAccount(userId);
+  await db
+    .update(account)
+    .set({ refreshToken: "test-refresh" })
+    .where(eq(account.id, "local-id"));
+  const calls = mockFetch(() =>
+    Response.json({
+      access_token: "after-refresh",
+      expires_in: 3600,
+      token_type: "Bearer",
+    })
+  );
+  const read = createSpotifyTokenReader(db, auth, true);
+  expect(await read(userId)).toBe("inserted-token");
+  expect(await Promise.all([read(userId, true), read(userId, true)])).toEqual([
+    "after-refresh",
+    "after-refresh",
+  ]);
+  expect(await read(userId)).toBe("after-refresh");
+  expect(calls).toHaveLength(1);
+});
+
 test("three transient refresh failures share one retry sequence per user", async () => {
   const { userId } = await signUp();
   await insertAccount(userId);

@@ -16,6 +16,7 @@ import type {
   TransportCommand,
 } from "@unisson/sync/protocol";
 import { MeasuredMs } from "@unisson/sync/protocol";
+import type { SpotifyAccess } from "../providers/spotify-request";
 import {
   createJam,
   endJam,
@@ -25,6 +26,8 @@ import {
 } from "./jam-store";
 import { activeRooms, loadRoom, persistRoom } from "./room-store";
 import { createStreams } from "./room-streams";
+import type { SpotifyReport } from "./spotify-follower";
+import { createSpotifyFollower } from "./spotify-follower";
 import type { Tx } from "./track-identity";
 
 type Turn = ReturnType<typeof reduce>;
@@ -101,6 +104,7 @@ export const createJamRuntime = <Handle>({
   onAdvance = () => undefined,
 }: Options<Handle>) => {
   const rooms = new Map<string, Room>();
+  let spotify: ReturnType<typeof createSpotifyFollower<Handle>> | undefined;
   const serialize = createExecutor();
   const run = <T>(jamId: string, work: () => Promise<T>) =>
     serialize(jamId, () => {
@@ -124,6 +128,7 @@ export const createJamRuntime = <Handle>({
   const install = (room: Room, { state, effects }: Turn): void => {
     const { jamId } = state;
     room.state = state;
+    spotify?.update(state);
     for (const effect of effects) {
       if (effect.type === "persist") {
         continue;
@@ -338,6 +343,9 @@ export const createJamRuntime = <Handle>({
         )
       ) {
         await apply(room, commit(room.state, fresh, at), "stored");
+        if (fresh.queue.current?.trackId === trackId) {
+          spotify?.update(room.state, true);
+        }
       }
     });
 
@@ -436,6 +444,7 @@ export const createJamRuntime = <Handle>({
       const result = await endJam(db, userId, jamId);
       room.cancel?.();
       rooms.delete(jamId);
+      spotify?.end(jamId);
       room.streams.closeAll();
       return result;
     });
@@ -559,6 +568,13 @@ export const createJamRuntime = <Handle>({
         report?.input ?? { rejoin: true }
       );
       if (!decision) {
+        if (
+          !report &&
+          member.provider === "spotify" &&
+          member.sync === "needsDevice"
+        ) {
+          spotify?.update(room.state, false, member.id);
+        }
         return;
       }
       const updated: typeof member = {
@@ -575,19 +591,27 @@ export const createJamRuntime = <Handle>({
   const observeSpotify = (
     jamId: string,
     memberId: string,
-    serverObservedAtMs: number,
-    sync: Member["sync"]
+    serverObservedAtMs: number | undefined,
+    sync: Member["sync"],
+    syncReason: Member["syncReason"] = null,
+    current: () => boolean = () => true
   ) =>
     run(jamId, async () => {
+      if (!current()) {
+        return;
+      }
       const at = now();
-      const measured = MeasuredMs.parse(serverObservedAtMs);
-      if (measured > at) {
+      const measured = MeasuredMs.optional().parse(serverObservedAtMs);
+      if (measured !== undefined && measured > at) {
         throw new ORPCError("BAD_REQUEST");
       }
       const room = await roomFor(jamId, at);
       const member = room.state.members.find((m) => m.id === memberId);
       if (member?.provider === "spotify" && member.follow === "on") {
         await apply(room, fastForward(room.state, at));
+        if (!current()) {
+          return;
+        }
         rooms.set(jamId, room);
         await apply(
           room,
@@ -599,6 +623,7 @@ export const createJamRuntime = <Handle>({
               openStreams: member.openStreams,
               serverObservedAtMs: measured,
               sync,
+              syncReason,
             },
             at
           )
@@ -607,6 +632,36 @@ export const createJamRuntime = <Handle>({
     });
 
   return {
+    startSpotify: (
+      access: SpotifyAccess,
+      onReport?: (report: SpotifyReport) => void
+    ) => {
+      if (spotify) {
+        throw new Error("Spotify follower already started");
+      }
+      spotify = createSpotifyFollower({
+        db,
+        scheduler,
+        access,
+        now,
+        publish: async (report, current) => {
+          const { jamId, memberId, measured, sync, reason } = report;
+          await observeSpotify(
+            jamId,
+            memberId,
+            measured,
+            sync,
+            reason,
+            current
+          );
+          onReport?.(report);
+        },
+      });
+      for (const room of rooms.values()) {
+        spotify.update(room.state);
+      }
+      return spotify.drain;
+    },
     command,
     create,
     join,
