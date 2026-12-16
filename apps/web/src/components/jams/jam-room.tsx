@@ -229,7 +229,7 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       {stream.status === "reconnecting" && !isLeaving ? (
         <StreamLost onRetry={stream.resubscribe} stale={view !== undefined} />
       ) : null}
-      {view?.leaseLost ? <LeaseLost onTakeOver={stream.takeOver} /> : null}
+      {stream.leaseNotice ? <LeaseLost onTakeOver={stream.takeOver} /> : null}
       {apple ? <AppleListening {...apple} /> : null}
       {viewer && !viewer.catalogue ? (
         <SpectatorNotice asking={asking} jamId={jamId} />

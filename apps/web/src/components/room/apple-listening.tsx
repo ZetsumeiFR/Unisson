@@ -10,9 +10,12 @@ import { localNow } from "@/sync/clock";
 import type { JamSession } from "@/sync/jam-session";
 import { client } from "@/utils/orpc";
 
+import { LeaseLost } from "./room-notices";
+
 interface Props {
   clock: ClockEstimate | undefined;
   jamId: string;
+  leaseLost: boolean;
   memberId: string;
   playable: boolean;
   session: JamSession;
@@ -23,6 +26,7 @@ type Music = Awaited<ReturnType<typeof prepareMusicKit>>;
 export const AppleListening = ({
   clock,
   jamId,
+  leaseLost,
   memberId,
   playable,
   session,
@@ -56,17 +60,24 @@ export const AppleListening = ({
     prepareMusicKit().then(setMusic, () => setState("failed"));
   }, []);
 
+  const open = async () => {
+    const player = music ?? (await prepareMusicKit());
+    return player.isAuthorized ? player : authorizeMusicKit(player);
+  };
+
   const start = () => {
     if (!music) {
       setState("gesture");
       prepareMusicKit().then(setMusic, () => setState("failed"));
       return;
     }
-    loop?.start(() =>
-      music.isAuthorized ? Promise.resolve(music) : authorizeMusicKit(music)
-    );
+    loop?.start(open);
   };
 
+  const takeOver = () => loop?.takeOver(open);
+  if (leaseLost) {
+    return <LeaseLost onTakeOver={takeOver} />;
+  }
   if (!playable || state === "playing") {
     return null;
   }

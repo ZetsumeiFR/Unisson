@@ -34,15 +34,68 @@ const phases: Record<number, Observation["phase"]> = {
   10: "paused",
 };
 
+// MusicKit survives route changes. A new lease must not adopt a recording
+// while the previous lease is still finishing a command or its final pause.
+const releases = new WeakMap<ApplePlayer, Promise<void>>();
+export const waitForRelease = (player: ApplePlayer) => releases.get(player);
+
 export const createAppleAdapter = (
   player: ApplePlayer,
   now: () => number,
-  active: () => boolean
+  holdsLease: () => boolean,
+  initialTrack?: string
 ) => {
   let sampleN = 0;
   let loading = false;
-  let expected = player.nowPlayingItem?.id;
+  let expected = initialTrack;
+  let incoming: string | undefined;
   let tail = Promise.resolve();
+  let disposed = false;
+  let pausing = false;
+  const active = () => !disposed && holdsLease();
+
+  const pause = async () => {
+    pausing = true;
+    try {
+      await player.pause();
+    } finally {
+      pausing = false;
+    }
+  };
+
+  const teardown = () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    let silenced: string | undefined;
+    const silence = async (afterCommand: boolean) => {
+      const id = player.nowPlayingItem?.id;
+      if (!id || (id !== expected && id !== incoming) || pausing) {
+        return;
+      }
+      const phase = phases[player.playbackState];
+      const late = afterCommand && silenced !== id;
+      if (!(late || phase === "playing" || phase === "buffering")) {
+        return;
+      }
+      silenced = id;
+      await pause();
+    };
+    // Stop audible playback now, even inside the correction cooldown. A
+    // pending queue/play can still take physical effect after revocation.
+    const release = async () => {
+      const pending = loading;
+      await Promise.allSettled([tail, silence(false)]);
+      if (pending) {
+        await silence(true);
+      }
+    };
+    releases.set(
+      player,
+      release().catch(() => undefined)
+    );
+  };
 
   const enqueue = (command: () => Promise<void>) => {
     const result = tail.then(async () => {
@@ -101,24 +154,26 @@ export const createAppleAdapter = (
       enqueue(async () => {
         loading = true;
         const song = ref.providerTrackId;
+        incoming = song;
         const seconds = positionMs / 1000;
         try {
           // v3 can defer creating nowPlayingItem until play, in which
           // case the pre-play seek is a no-op. Seed that same start time.
           await player.setQueue({ song, startTime: seconds });
+          expected = song;
           if (!active()) {
             return;
           }
-          expected = song;
           await player.seekToTime(seconds);
           if (active()) {
             await player.play();
           }
         } finally {
           loading = false;
+          incoming = undefined;
         }
       }),
-    pause: () => guarded(() => player.pause()),
+    pause: () => guarded(pause),
     seek: (positionMs) => guarded(() => player.seekToTime(positionMs / 1000)),
     observe: () => Promise.resolve(sample()),
     subscribe: (cb) => {
@@ -133,5 +188,5 @@ export const createAppleAdapter = (
       };
     },
   } satisfies ProviderAdapter;
-  return { ...adapter, sample };
+  return { ...adapter, sample, teardown };
 };

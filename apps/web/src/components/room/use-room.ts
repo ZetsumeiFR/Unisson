@@ -128,14 +128,16 @@ export const useRoom = (jamId: string) => {
   const apple =
     viewer?.catalogue?.provider === "apple_music" &&
     me?.follow === "on" &&
-    view?.leaseId &&
-    !view.leaseLost &&
-    stands(stream)
+    view?.leaseId
       ? {
           clock: measured,
           jamId,
+          leaseLost: view.leaseLost,
           memberId: me.id,
-          playable: view.playback.status === "playing" && !!view.binding,
+          playable:
+            stands(stream) &&
+            view.playback.status === "playing" &&
+            !!view.binding,
           session: stream.session,
         }
       : null;
@@ -158,7 +160,7 @@ export const useRoom = (jamId: string) => {
     me,
     room,
     serverNow,
-    stream,
+    stream: { ...stream, leaseNotice: view?.leaseLost && !apple },
     viewer,
   };
 };

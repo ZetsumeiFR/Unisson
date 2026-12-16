@@ -176,8 +176,131 @@ const room = async (player = musicKit()) => {
     await loop.start(() => Promise.resolve(player));
     await settled();
   };
-  return { clock, loop, network, player, reports, start, states, stream };
+  return {
+    clock,
+    loop,
+    network,
+    player,
+    reports,
+    session,
+    start,
+    states,
+    stream,
+  };
 };
+
+test("stream end and provider change both stop the old player", async () => {
+  const ended = await room();
+  const switched = await room();
+  await Promise.all([ended.start(), switched.start()]);
+  ended.stream.end();
+  switched.stream.push(
+    commit(6, { upsertMembers: [member("me", { provider: "spotify" })] })
+  );
+  await settled();
+  expect(ended.player.calls.slice(2)).toEqual(["play", "pause"]);
+  expect(switched.player.calls.slice(2)).toEqual(["play", "pause"]);
+});
+
+test("a new owner waits for the old player's late effect and pause", async () => {
+  const pending = Promise.withResolvers<void>();
+  const first = await room();
+  const { player } = first;
+  const play = player.play.bind(player);
+  player.play = async () => {
+    await pending.promise;
+    await play();
+  };
+  await first.start();
+  first.loop.stop();
+  const second = await room(player);
+  const started = second.start();
+  await settled();
+  expect(player.calls).toHaveLength(2);
+  pending.resolve();
+  await started;
+  expect(player.calls.slice(2)).toEqual([
+    "play",
+    "pause",
+    { song: "123", startTime: 1.1 },
+    1.1,
+    "play",
+  ]);
+  expect(player.playbackState).toBe(2);
+});
+
+test("LEASE_LOST silences playback once without waiting for cooldown", async () => {
+  const { start, stream, player, reports, loop } = await room();
+  await start();
+  const count = reports.length;
+  stream.push(LEASE_LOST);
+  await settled();
+  expect(player.playbackState).toBe(3);
+  player.emit("playbackTimeDidChange");
+  loop.stop();
+  expect(player.calls.slice(2)).toEqual(["play", "pause"]);
+  expect(reports).toHaveLength(count);
+});
+
+test("room exit and unmount share one physical stop", async () => {
+  const { start, session, player, loop } = await room();
+  await start();
+  session.follow(null);
+  loop.stop();
+  await settled();
+  expect(player.calls.slice(2)).toEqual(["play", "pause"]);
+  expect(player.playbackState).toBe(3);
+});
+
+test("teardown leaves a foreign recording alone", async () => {
+  const { start, loop, player } = await room();
+  await start();
+  player.nowPlayingItem = { id: "another" };
+  loop.stop();
+  await settled();
+  expect(player.calls).toHaveLength(3);
+  expect(player.playbackState).toBe(2);
+});
+
+test("a late play after LEASE_LOST is immediately paused without reporting", async () => {
+  const pending = Promise.withResolvers<void>();
+  const { start, stream, player, reports } = await room();
+  const play = player.play.bind(player);
+  player.play = async () => {
+    await pending.promise;
+    await play();
+  };
+  await start();
+  stream.push(LEASE_LOST);
+  await settled();
+  const count = reports.length;
+  pending.resolve();
+  await settled();
+  expect(player.calls.slice(2)).toEqual(["play", "pause"]);
+  expect(player.playbackState).toBe(3);
+  expect(reports).toHaveLength(count);
+});
+
+test("Reprendre ici resumes at the fresh lease's current position", async () => {
+  const { start, stream, player, network, clock, loop, reports } = await room();
+  await start();
+  stream.push(LEASE_LOST);
+  await settled();
+  loop.takeOver(() => Promise.resolve(player));
+  const replacement = await network.nextFeed();
+  clock.advanceTo(9000);
+  expect(player.playbackState).toBe(3);
+  const leaseId = "22222222-2222-4222-8222-222222222222";
+  replacement.push(snapshot({ binding, playback, members, leaseId }));
+  await settled();
+  expect(player.calls.slice(3)).toEqual([
+    "pause",
+    { song: "123", startTime: 10.1 },
+    10.1,
+    "play",
+  ]);
+  expect(reports.at(-1)?.leaseId).toBe(leaseId);
+});
 
 test("gesture starts on server time and reports integer drift without echo", async () => {
   const { player, reports, start, stream, clock } = await room();
@@ -241,7 +364,7 @@ test("LEASE_LOST cancels an in-flight launch, events and deadlines", async () =>
   player.emit("playbackTimeDidChange");
   stream.push(commit(6, { playback, upsertMembers: members }));
   await start();
-  expect(player.calls).toHaveLength(1);
+  expect(player.calls).toEqual([{ song: "123", startTime: 1.1 }, "pause"]);
   expect(reports).toHaveLength(count);
   expect(network.opened()).toBe(1);
   expect(network.waits.every((wait) => wait.signal.aborted)).toBe(true);
@@ -255,8 +378,16 @@ test("authorization and playback failure both allow explicit retry", async () =>
   expect(states.at(-1)).toBe("playing");
   player.emit("mediaPlaybackError");
   expect(states.at(-1)).toBe("failed");
+  expect(player.calls.slice(2)).toEqual(["play", "pause"]);
+  await start();
+  expect(states.at(-1)).toBe("playing");
   loop.stop();
   player.emit("mediaPlaybackError");
   await start();
-  expect(player.calls).toHaveLength(3);
+  expect(player.calls.slice(4)).toEqual([
+    { song: "123", startTime: 1.1 },
+    1.1,
+    "play",
+    "pause",
+  ]);
 });

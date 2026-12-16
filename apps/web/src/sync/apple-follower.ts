@@ -6,7 +6,7 @@ import { positionAt } from "@unisson/sync/playback";
 import type { SyncReport } from "@unisson/sync/protocol";
 
 import type { ApplePlayer } from "../providers/apple/adapter";
-import { createAppleAdapter } from "../providers/apple/adapter";
+import { createAppleAdapter, waitForRelease } from "../providers/apple/adapter";
 import type { JamSession } from "./jam-session";
 import { stands } from "./jam-session";
 import type { RoomView } from "./room-view";
@@ -94,6 +94,7 @@ const reporter = ({ jamId, report }: Options, active: () => boolean) => {
 };
 
 type Adapter = ReturnType<typeof createAppleAdapter>;
+type OpenPlayer = () => Promise<ApplePlayer>;
 const dispatch = (adapter: Adapter, action: ProviderCommand) => {
   switch (action.type) {
     case "play":
@@ -122,6 +123,7 @@ export const followApple = (options: Options) => {
   let generation = 0;
   let stopped = false;
   let started = false;
+  let takeover: OpenPlayer | undefined;
   const makeReporter = () => {
     const mine = generation;
     return reporter(options, () => generation === mine);
@@ -133,6 +135,7 @@ export const followApple = (options: Options) => {
     cancel?.();
     detach?.();
     detach = undefined;
+    adapter?.teardown();
     adapter = undefined;
     memory = undefined;
     started = false;
@@ -167,7 +170,11 @@ export const followApple = (options: Options) => {
       at
     );
     ({ memory } = decision);
-    if (sample?.isPlaying && !started) {
+    if (
+      sample?.isPlaying &&
+      !started &&
+      sample.track?.providerTrackId === view.binding?.providerTrackId
+    ) {
       started = true;
       onState("playing");
     }
@@ -197,6 +204,39 @@ export const followApple = (options: Options) => {
     }
   };
 
+  const start = async (open: OpenPlayer) => {
+    if (stopped || !current || adapter) {
+      return;
+    }
+    const mine = generation;
+    const active = () => mine === generation;
+    onState("starting");
+    try {
+      const player = await open();
+      await waitForRelease(player);
+      if (!active() || adapter) {
+        return;
+      }
+      adapter = createAppleAdapter(
+        player,
+        now,
+        active,
+        current.binding?.providerTrackId
+      );
+      const remove = adapter.subscribe(update);
+      player.addEventListener("mediaPlaybackError", fail);
+      detach = () => {
+        remove();
+        player.removeEventListener("mediaPlaybackError", fail);
+      };
+      update(adapter.sample());
+    } catch {
+      if (active()) {
+        fail();
+      }
+    }
+  };
+
   const changed = () => {
     const state = session.getState();
     const { view } = state;
@@ -213,6 +253,12 @@ export const followApple = (options: Options) => {
       onState("gesture");
     }
     current = next;
+    if (current && takeover) {
+      const open = takeover;
+      takeover = undefined;
+      start(open);
+      return;
+    }
     update();
   };
   const unsubscribe = session.subscribe(changed);
@@ -223,30 +269,11 @@ export const followApple = (options: Options) => {
       clock = estimate;
       update();
     },
-    start: async (open: () => Promise<ApplePlayer>) => {
-      if (stopped || !current || adapter) {
-        return;
-      }
-      const mine = generation;
-      const active = () => mine === generation;
-      onState("starting");
-      try {
-        const player = await open();
-        if (!active()) {
-          return;
-        }
-        adapter = createAppleAdapter(player, now, active);
-        const remove = adapter.subscribe(update);
-        player.addEventListener("mediaPlaybackError", fail);
-        detach = () => {
-          remove();
-          player.removeEventListener("mediaPlaybackError", fail);
-        };
-        update(adapter.sample());
-      } catch {
-        if (active()) {
-          fail();
-        }
+    start,
+    takeOver: (open: OpenPlayer) => {
+      if (!stopped && session.getState().view?.leaseLost) {
+        takeover = open;
+        session.takeOver();
       }
     },
     stop: () => {
