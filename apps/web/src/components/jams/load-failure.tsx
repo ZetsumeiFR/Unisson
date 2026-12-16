@@ -14,16 +14,18 @@ export interface LoadFailureProps {
   readonly children: string;
   readonly onRetry: () => void;
   readonly retrying: boolean;
+  readonly title?: string;
 }
 
 export const LoadFailure = ({
   children,
   onRetry,
   retrying,
+  title = "Chargement impossible",
 }: LoadFailureProps) => (
   <Alert className={REVEAL} variant="destructive">
     <CircleAlertIcon aria-hidden="true" />
-    <AlertTitle className="line-clamp-none">Chargement impossible</AlertTitle>
+    <AlertTitle className="line-clamp-none">{title}</AlertTitle>
     <AlertDescription className="text-foreground">
       <p className="text-pretty">{children}</p>
     </AlertDescription>

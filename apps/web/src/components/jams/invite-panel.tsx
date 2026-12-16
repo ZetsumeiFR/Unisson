@@ -47,6 +47,11 @@ const selectAll = (event: FocusEvent<HTMLInputElement>) => {
 };
 
 export interface InvitePanelProps {
+  /**
+   * Sits in a side column: from `lg` up, where that column is too narrow for
+   * the QR code beside the link, the two stack.
+   */
+  readonly aside?: boolean;
   readonly children?: ReactNode;
   readonly code: string;
   /** Moves focus to the link when the panel replaces what had it. */
@@ -54,6 +59,7 @@ export interface InvitePanelProps {
 }
 
 export const InvitePanel = ({
+  aside = false,
   children,
   code,
   focusOnMount = false,
@@ -83,9 +89,19 @@ export const InvitePanel = ({
   }, [url]);
 
   return (
-    <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+    <div
+      className={cn(
+        "flex flex-col gap-4 sm:flex-row sm:items-start",
+        aside && "lg:flex-col lg:items-stretch"
+      )}
+    >
       {/* A QR code is read dark on light, so its tile ignores the theme. */}
-      <div className="flex shrink-0 self-center border bg-white text-black sm:self-start">
+      <div
+        className={cn(
+          "flex shrink-0 self-center border bg-white text-black sm:self-start",
+          aside && "lg:self-center"
+        )}
+      >
         <QRCodeSVG
           bgColor="transparent"
           fgColor="currentColor"
@@ -149,15 +165,26 @@ const regenerateFailure = (error: unknown): string => {
 export interface RegenerateInviteProps {
   readonly jamId: string;
   readonly onCodeChange: (code: string) => void;
+  /**
+   * Called when the server refuses: whoever is looking is no longer the host
+   * the caller took them for.
+   */
+  readonly onRefused?: () => void;
 }
 
 export const RegenerateInvite = ({
   jamId,
   onCodeChange,
+  onRefused,
 }: RegenerateInviteProps) => {
   const [open, setOpen] = useState(false);
   const { error, isError, isPending, mutate, reset } = useMutation(
     orpc.jam.regenerateInvite.mutationOptions({
+      onError: (failure) => {
+        if (hasCode(failure, "FORBIDDEN")) {
+          onRefused?.();
+        }
+      },
       onSuccess: ({ inviteCode }) => {
         onCodeChange(inviteCode);
         setOpen(false);
