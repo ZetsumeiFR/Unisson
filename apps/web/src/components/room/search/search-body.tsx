@@ -123,7 +123,7 @@ const SearchFailure = ({ error, onRetry, retrying }: SearchFailureProps) => (
   </div>
 );
 
-interface SearchOptionsProps {
+export interface SearchListProps {
   readonly jamId: string;
   readonly onNotice: (message: string) => void;
   readonly onSubmit: () => void;
@@ -140,7 +140,7 @@ const SearchOptions = ({
   results,
   typed,
   view,
-}: SearchOptionsProps) => {
+}: SearchListProps) => {
   if (view === "results") {
     return (
       <CommandGroup value="results">
@@ -168,19 +168,52 @@ const SearchOptions = ({
   return null;
 };
 
-interface SearchNoticeProps {
+/**
+ * The list stays mounted in every view, empty when it has nothing to pick:
+ * the field always points at it, and the kit moves its highlight to the first
+ * entry of a new list only when it saw the previous one leave.
+ */
+export const SearchList = ({
+  jamId,
+  onNotice,
+  onSubmit,
+  results,
+  typed,
+  view,
+}: SearchListProps) => (
+  <CommandList
+    aria-busy={view === "loading"}
+    label={view === "prompt" ? "Recherche" : "Résultats"}
+  >
+    <SearchOptions
+      jamId={jamId}
+      onNotice={onNotice}
+      onSubmit={onSubmit}
+      results={results}
+      typed={typed}
+      view={view}
+    />
+  </CommandList>
+);
+
+export interface SearchNoticeProps {
   readonly error: unknown;
   readonly onClear: () => void;
   readonly onDemand: boolean;
   readonly onRetry: () => void;
   readonly retrying: boolean;
+  /** The service whose catalogue is searched. */
   readonly service: string;
   readonly typed: string;
   readonly view: SearchView;
 }
 
-/** What stands in for the list while it has nothing to offer. */
-const SearchNotice = ({
+/**
+ * What stands in for the list while it has nothing to offer. It sits outside
+ * the list, which may hold options only, and outside `Command`, which takes
+ * the Enter key from anything inside it.
+ */
+export const SearchNotice = ({
   error,
   onClear,
   onDemand,
@@ -217,66 +250,3 @@ const SearchNotice = ({
   }
   return null;
 };
-
-export interface SearchBodyProps {
-  readonly error: unknown;
-  readonly jamId: string;
-  readonly onClear: () => void;
-  readonly onDemand: boolean;
-  readonly onNotice: (message: string) => void;
-  readonly onRetry: () => void;
-  readonly onSubmit: () => void;
-  readonly results: readonly FoundTrack[];
-  readonly retrying: boolean;
-  /** The service whose catalogue is searched. */
-  readonly service: string;
-  readonly typed: string;
-  readonly view: SearchView;
-}
-
-/**
- * The list stays mounted in every view, empty when it has nothing to pick:
- * the field always points at it, and the kit moves its highlight to the first
- * entry of a new list only when it saw the previous one leave. Text and
- * buttons sit beside it, since a listbox may hold options only.
- */
-export const SearchBody = ({
-  error,
-  jamId,
-  onClear,
-  onDemand,
-  onNotice,
-  onRetry,
-  onSubmit,
-  results,
-  retrying,
-  service,
-  typed,
-  view,
-}: SearchBodyProps) => (
-  <>
-    <CommandList
-      aria-busy={view === "loading"}
-      label={view === "prompt" ? "Recherche" : "Résultats"}
-    >
-      <SearchOptions
-        jamId={jamId}
-        onNotice={onNotice}
-        onSubmit={onSubmit}
-        results={results}
-        typed={typed}
-        view={view}
-      />
-    </CommandList>
-    <SearchNotice
-      error={error}
-      onClear={onClear}
-      onDemand={onDemand}
-      onRetry={onRetry}
-      retrying={retrying}
-      service={service}
-      typed={typed}
-      view={view}
-    />
-  </>
-);

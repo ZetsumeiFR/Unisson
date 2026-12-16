@@ -12,10 +12,13 @@ import type { ProviderId } from "@/components/app-shell/provider-logo";
 import { ProviderLogo } from "@/components/app-shell/provider-logo";
 import { INLINE_ERROR, retryUnlessRefused } from "@/components/jams/request";
 import { SERVICES } from "@/components/providers/services";
+import { useViewerRecheck } from "@/components/room/use-viewer-recheck";
+import type { Catalogue } from "@/components/room/viewer";
+import { scopeOf } from "@/components/room/viewer";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { orpc } from "@/utils/orpc";
 
-import { SearchBody, statusOf, viewOf } from "./search-body";
+import { SearchList, SearchNotice, statusOf, viewOf } from "./search-body";
 import type { FoundTrack } from "./search-result";
 
 /** A catalogue is asked once typing has paused this long. */
@@ -27,9 +30,19 @@ const ATTRIBUTION_SIZE = 21;
 
 const NO_RESULTS: readonly FoundTrack[] = [];
 
+/**
+ * Whether an answer came from another service than the one searched, as when
+ * the member changes service on another device while this search is open.
+ */
+const isForeign = (
+  tracks: readonly FoundTrack[] | undefined,
+  provider: ProviderId
+): boolean => tracks?.some((track) => track.provider !== provider) ?? false;
+
 interface TrackSearchProps {
+  /** The member's catalogue: the one searched. */
+  readonly catalogue: Catalogue;
   readonly jamId: string;
-  readonly provider: ProviderId;
 }
 
 /**
@@ -37,7 +50,8 @@ interface TrackSearchProps {
  * search. Spotify and Apple Music are searched as the member types; YouTube
  * Music only when asked, since each search there spends a daily quota.
  */
-const TrackSearch = ({ jamId, provider }: TrackSearchProps) => {
+const TrackSearch = ({ catalogue, jamId }: TrackSearchProps) => {
+  const { provider } = catalogue;
   const [draft, setDraft] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [notice, setNotice] = useState("");
@@ -46,17 +60,28 @@ const TrackSearch = ({ jamId, provider }: TrackSearchProps) => {
   const typed = draft.trim();
   const paused = useDebouncedValue(typed, TYPING_PAUSE_MS);
   const term = onDemand ? submitted : paused;
+  const input = { jamId, q: term };
+  const fresh = onDemand ? Number.POSITIVE_INFINITY : FRESH_MS;
   const search = useQuery(
     orpc.catalog.search.queryOptions({
       enabled: term !== "",
-      input: { jamId, q: term },
+      input,
       meta: INLINE_ERROR,
+      // An answer is kept under the catalogue it was asked of.
+      queryKey: [
+        ...orpc.catalog.search.queryKey({ input }),
+        scopeOf(catalogue),
+      ],
       // A YouTube Music search is never repeated on its own.
       retry: onDemand ? false : retryUnlessRefused,
-      staleTime: onDemand ? Number.POSITIVE_INFINITY : FRESH_MS,
+      // An answer from another service is never the one to show again.
+      staleTime: ({ state }) => (isForeign(state.data, provider) ? 0 : fresh),
     })
   );
-  const { data: results, refetch } = search;
+  const { refetch } = search;
+  const foreign = isForeign(search.data, provider);
+  useViewerRecheck(jamId, foreign);
+  const results = foreign ? undefined : search.data;
   const handleSubmit = useCallback(() => {
     setSubmitted(typed);
   }, [typed]);
@@ -80,24 +105,33 @@ const TrackSearch = ({ jamId, provider }: TrackSearchProps) => {
   });
 
   return (
-    <Command label="Recherche de morceaux" shouldFilter={false}>
-      {/* Stretched to its row: as shipped, the field is one line of text tall. */}
-      <CommandInput
-        className="self-stretch"
-        enterKeyHint={onDemand ? "search" : undefined}
-        onValueChange={setDraft}
-        ref={inputRef}
-        value={draft}
-      />
-      <SearchBody
+    <div className="flex min-w-0 flex-col">
+      {/* The kit takes Enter and the arrow keys from anything inside
+          `Command`. It holds the field and the list only, so that a button
+          below keeps its own keys. */}
+      <Command label="Recherche de morceaux" shouldFilter={false}>
+        {/* Stretched to its row: as shipped, the field is one line of text tall. */}
+        <CommandInput
+          className="self-stretch"
+          enterKeyHint={onDemand ? "search" : undefined}
+          onValueChange={setDraft}
+          ref={inputRef}
+          value={draft}
+        />
+        <SearchList
+          jamId={jamId}
+          onNotice={setNotice}
+          onSubmit={handleSubmit}
+          results={results ?? NO_RESULTS}
+          typed={typed}
+          view={view}
+        />
+      </Command>
+      <SearchNotice
         error={search.error}
-        jamId={jamId}
         onClear={handleClear}
         onDemand={onDemand}
-        onNotice={setNotice}
         onRetry={handleRetry}
-        onSubmit={handleSubmit}
-        results={results ?? NO_RESULTS}
         retrying={search.isFetching}
         service={service}
         typed={typed}
@@ -118,26 +152,26 @@ const TrackSearch = ({ jamId, provider }: TrackSearchProps) => {
           <span className="truncate">Fermer</span>
         </DialogClose>
       </div>
-    </Command>
+    </div>
   );
 };
 
 export interface TrackSearchDialogProps {
+  /** The member's catalogue: the one searched. */
+  readonly catalogue: Catalogue;
   readonly jamId: string;
   readonly onOpenChange: (open: boolean) => void;
   /** Called once the opening or closing animation has ended. */
   readonly onOpenChangeComplete: (open: boolean) => void;
   readonly open: boolean;
-  /** The member's service: its catalogue is the one searched. */
-  readonly provider: ProviderId;
 }
 
 export const TrackSearchDialog = ({
+  catalogue,
   jamId,
   onOpenChange,
   onOpenChangeComplete,
   open,
-  provider,
 }: TrackSearchDialogProps) => (
   <CommandDialog
     className="sm:max-w-lg"
@@ -147,6 +181,8 @@ export const TrackSearchDialog = ({
     open={open}
     title="Ajouter un morceau"
   >
-    <TrackSearch jamId={jamId} provider={provider} />
+    {/* Keyed by catalogue: nothing typed or found for one outlives a change
+        of service. */}
+    <TrackSearch catalogue={catalogue} jamId={jamId} key={scopeOf(catalogue)} />
   </CommandDialog>
 );

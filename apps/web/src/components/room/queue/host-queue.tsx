@@ -17,7 +17,7 @@ import {
 import { orpc } from "@/utils/orpc";
 
 import type { Queue, QueueEntry } from "./queue-data";
-import { entryTitle, queueKey } from "./queue-data";
+import { entryTitle, queueKey, scopedQueueKey } from "./queue-data";
 import { CurrentRow, ROWS } from "./queue-list";
 import { QueueRow } from "./queue-row";
 import { RemoveTrack } from "./remove-track";
@@ -58,7 +58,6 @@ interface SortableRowProps {
   readonly focusAfterRef: RefObject<HTMLElement | null>;
   readonly hintId: string;
   readonly jamId: string;
-  readonly listening: boolean;
   /** Read by the kit to find the row being dragged. */
   readonly value: string;
   readonly version: number;
@@ -70,7 +69,6 @@ const SortableRow = ({
   focusAfterRef,
   hintId,
   jamId,
-  listening,
   value,
   version,
 }: SortableRowProps) => {
@@ -103,7 +101,7 @@ const SortableRow = ({
             <GripVerticalIcon aria-hidden="true" />
           </SortableItemHandle>
         }
-        listening={listening}
+        listening
         trailing={
           <RemoveTrack
             focusAfterRef={focusAfterRef}
@@ -122,16 +120,20 @@ export interface HostQueueProps {
   /** Takes focus after a removal, when the row that had it is gone. */
   readonly focusAfterRef: RefObject<HTMLElement | null>;
   readonly jamId: string;
-  readonly listening: boolean;
   readonly queue: Queue;
+  /** Names the catalogue this copy of the queue was read for. */
+  readonly scope: string;
 }
 
-/** The host's queue: every upcoming track can be moved and removed. */
+/**
+ * The queue of a host who listens: every upcoming track can be moved and
+ * removed.
+ */
 export const HostQueue = ({
   focusAfterRef,
   jamId,
-  listening,
   queue,
+  scope,
 }: HostQueueProps) => {
   const queryClient = useQueryClient();
   const hintId = useId();
@@ -149,7 +151,7 @@ export const HostQueue = ({
       },
       // The next move must quote this version, even before that read lands.
       onSuccess: (saved) => {
-        queryClient.setQueryData(queueKey(jamId), (current) =>
+        queryClient.setQueryData(scopedQueueKey(jamId, scope), (current) =>
           current ? { ...current, version: saved.version } : current
         );
       },
@@ -158,13 +160,14 @@ export const HostQueue = ({
 
   const showOrder = useCallback(
     (next: QueueEntry[]) => {
+      const shown = scopedQueueKey(jamId, scope);
       // A read in flight would put the previous order back on screen.
-      queryClient.cancelQueries({ queryKey: queueKey(jamId) });
-      queryClient.setQueryData(queueKey(jamId), (current) =>
+      queryClient.cancelQueries({ queryKey: shown });
+      queryClient.setQueryData(shown, (current) =>
         current ? { ...current, upcoming: next } : current
       );
     },
-    [jamId, queryClient]
+    [jamId, queryClient, scope]
   );
   const saveOrder = useCallback(
     (next: QueueEntry[], { overIndex }: SortableCommitMeta<QueueEntry>) => {
@@ -221,7 +224,7 @@ export const HostQueue = ({
         value={upcoming}
       >
         {queue.current ? (
-          <CurrentRow entry={queue.current} indented listening={listening} />
+          <CurrentRow entry={queue.current} indented listening />
         ) : null}
         {upcoming.map((entry) => (
           <SortableRow
@@ -230,7 +233,6 @@ export const HostQueue = ({
             hintId={hintId}
             jamId={jamId}
             key={entry.id}
-            listening={listening}
             value={entry.id}
             version={version}
           />

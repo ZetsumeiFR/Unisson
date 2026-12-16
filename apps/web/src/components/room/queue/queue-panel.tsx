@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@unisson/ui/components/button";
 import { Skeleton } from "@unisson/ui/components/skeleton";
 import { ListMusicIcon, PlusIcon } from "lucide-react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { useCallback, useRef, useState } from "react";
 
 import { tracks } from "@/components/jams/format";
@@ -16,12 +16,15 @@ import {
   FrameTitle,
 } from "@/components/reui/frame";
 import { TrackSearchDialog } from "@/components/room/search/track-search-dialog";
+import { useViewerRecheck } from "@/components/room/use-viewer-recheck";
+import type { Viewer } from "@/components/room/viewer";
+import { scopeOf } from "@/components/room/viewer";
 import type { PlusOutlineIconHandle } from "@/reui/icons/animated/outline/plus-outline";
 import { PlusOutlineIcon } from "@/reui/icons/animated/outline/plus-outline";
 
 import { HostQueue } from "./host-queue";
-import type { Queue, Viewer } from "./queue-data";
-import { queueOptions } from "./queue-data";
+import type { Queue } from "./queue-data";
+import { isForeign, queueOptions } from "./queue-data";
 import { ReadOnlyQueue } from "./queue-list";
 
 const SKELETON_ROWS = ["first", "second", "third"] as const;
@@ -45,6 +48,43 @@ const QueueSkeleton = () => (
   </div>
 );
 
+interface QueueFrameProps {
+  /** Sits beside the title. */
+  readonly action?: ReactNode;
+  readonly children: ReactNode;
+  /** How many tracks the queue holds, once it is known. */
+  readonly count?: number;
+  readonly titleRef?: RefObject<HTMLHeadingElement | null>;
+}
+
+const QueueFrame = ({
+  action,
+  children,
+  count = 0,
+  titleRef,
+}: QueueFrameProps) => (
+  <Frame spacing="sm">
+    <FrameHeader>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="min-w-0 grow basis-24">
+          <FrameTitle>
+            <h3 ref={titleRef} tabIndex={-1}>
+              File d'attente
+            </h3>
+          </FrameTitle>
+          {count > 0 ? (
+            <FrameDescription className="tabular-nums">
+              {tracks(count)}
+            </FrameDescription>
+          ) : null}
+        </div>
+        {action}
+      </div>
+    </FrameHeader>
+    {children}
+  </Frame>
+);
+
 interface QueueBodyProps {
   readonly failed: boolean;
   readonly focusAfterRef: RefObject<HTMLElement | null>;
@@ -53,7 +93,9 @@ interface QueueBodyProps {
   readonly onRetry: () => void;
   readonly queue: Queue | undefined;
   readonly retrying: boolean;
-  readonly viewer: Viewer | undefined;
+  /** Names the catalogue this copy of the queue was read for. */
+  readonly scope: string;
+  readonly viewer: Viewer;
 }
 
 const QueueBody = ({
@@ -64,6 +106,7 @@ const QueueBody = ({
   onRetry,
   queue,
   retrying,
+  scope,
   viewer,
 }: QueueBodyProps) => {
   if (failed) {
@@ -75,12 +118,11 @@ const QueueBody = ({
       </FramePanel>
     );
   }
-  // The rows depend on who is looking: wait for both answers.
-  if (!(queue && viewer)) {
+  if (!queue) {
     return <QueueSkeleton />;
   }
 
-  const listening = viewer.provider !== null;
+  const listening = viewer.catalogue !== null;
 
   if (!queue.current && queue.upcoming.length === 0) {
     return (
@@ -107,26 +149,27 @@ const QueueBody = ({
     );
   }
 
-  return viewer.isHost ? (
+  return viewer.canEdit ? (
     <HostQueue
       focusAfterRef={focusAfterRef}
       jamId={jamId}
-      listening={listening}
       queue={queue}
+      scope={scope}
     />
   ) : (
     <ReadOnlyQueue listening={listening} queue={queue} />
   );
 };
 
-export interface QueuePanelProps {
+interface ViewerQueueProps {
   readonly jamId: string;
-  /** Unknown until the jam itself has loaded. */
-  readonly viewer: Viewer | undefined;
+  readonly viewer: Viewer;
 }
 
-export const QueuePanel = ({ jamId, viewer }: QueuePanelProps) => {
-  const queue = useQuery(queueOptions(jamId));
+const ViewerQueue = ({ jamId, viewer }: ViewerQueueProps) => {
+  const { catalogue } = viewer;
+  const scope = scopeOf(catalogue);
+  const list = useQuery(queueOptions(jamId, scope));
   // The kit draws the search dialog's title outside its popup, where it would
   // stay in the page as a heading once closed. So the dialog is mounted only
   // from its opening to the end of its closing animation.
@@ -134,7 +177,7 @@ export const QueuePanel = ({ jamId, viewer }: QueuePanelProps) => {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
   const iconRef = useRef<PlusOutlineIconHandle | null>(null);
-  const { refetch } = queue;
+  const { refetch } = list;
   const handleRetry = useCallback(() => {
     refetch();
   }, [refetch]);
@@ -159,66 +202,77 @@ export const QueuePanel = ({ jamId, viewer }: QueuePanelProps) => {
     }
   }, []);
 
-  const count = queue.data
-    ? queue.data.upcoming.length + (queue.data.current ? 1 : 0)
-    : 0;
-  const provider = viewer?.provider;
+  // A copy read while the member was changing service belongs to another
+  // catalogue than the one this view stands for: none of it is shown.
+  const foreign = list.data ? isForeign(list.data, catalogue) : false;
+  useViewerRecheck(jamId, foreign);
+  const queue = foreign ? undefined : list.data;
+  const count = queue ? queue.upcoming.length + (queue.current ? 1 : 0) : 0;
 
   return (
-    <Frame spacing="sm">
-      <FrameHeader>
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <div className="min-w-0 grow basis-24">
-            <FrameTitle>
-              <h3 ref={titleRef} tabIndex={-1}>
-                File d'attente
-              </h3>
-            </FrameTitle>
-            {count > 0 ? (
-              <FrameDescription className="tabular-nums">
-                {tracks(count)}
-              </FrameDescription>
-            ) : null}
-          </div>
-          {provider ? (
-            <Button
-              className="max-w-full"
-              onClick={openSearch}
-              onFocus={startIcon}
-              onMouseEnter={startIcon}
-              ref={addRef}
-              size="sm"
-              type="button"
-            >
-              <PlusOutlineIcon
-                aria-hidden="true"
-                data-icon="inline-start"
-                ref={iconRef}
-              />
-              <span className="truncate">Ajouter un morceau</span>
-            </Button>
-          ) : null}
-        </div>
-      </FrameHeader>
+    <QueueFrame
+      action={
+        catalogue ? (
+          <Button
+            className="max-w-full"
+            onClick={openSearch}
+            onFocus={startIcon}
+            onMouseEnter={startIcon}
+            ref={addRef}
+            size="sm"
+            type="button"
+          >
+            <PlusOutlineIcon
+              aria-hidden="true"
+              data-icon="inline-start"
+              ref={iconRef}
+            />
+            <span className="truncate">Ajouter un morceau</span>
+          </Button>
+        ) : null
+      }
+      count={count}
+      titleRef={titleRef}
+    >
       <QueueBody
-        failed={queue.isError}
+        failed={list.isError}
         focusAfterRef={titleRef}
         jamId={jamId}
         onAdd={openSearchFromEmpty}
         onRetry={handleRetry}
-        queue={queue.data}
-        retrying={queue.isFetching}
+        queue={queue}
+        retrying={list.isFetching}
+        scope={scope}
         viewer={viewer}
       />
-      {provider && search !== "closed" ? (
+      {catalogue && search !== "closed" ? (
         <TrackSearchDialog
+          catalogue={catalogue}
           jamId={jamId}
           onOpenChange={handleSearchOpenChange}
           onOpenChangeComplete={handleSearchSettled}
           open={search === "open"}
-          provider={provider}
         />
       ) : null}
-    </Frame>
+    </QueueFrame>
   );
 };
+
+export interface QueuePanelProps {
+  readonly jamId: string;
+  /** Unknown until the jam and, for a member who listens, their links are read. */
+  readonly viewer: Viewer | undefined;
+}
+
+/**
+ * The queue is read once the viewer is known: its rows are those of the
+ * viewer's catalogue, and are kept under that catalogue's name.
+ */
+export const QueuePanel = ({ jamId, viewer }: QueuePanelProps) =>
+  viewer ? (
+    <ViewerQueue jamId={jamId} viewer={viewer} />
+  ) : (
+    <QueueFrame>
+      <QueueSkeleton />
+    </QueueFrame>
+  );

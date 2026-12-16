@@ -15,7 +15,6 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/reui/alert";
-import { queueKey } from "@/components/room/queue/queue-data";
 import { REVEAL } from "@/lib/reveal";
 import { orpc } from "@/utils/orpc";
 
@@ -66,9 +65,6 @@ export const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
         queryClient.invalidateQueries({
           queryKey: orpc.jam.get.queryKey({ input: { jamId } }),
         });
-        // The queue on screen is a spectator's: every track would read as
-        // missing from the service just chosen. Drop it and read it again.
-        queryClient.resetQueries({ queryKey: queueKey(jamId) });
       },
     })
   );

@@ -24,6 +24,7 @@ import {
   FrameTitle,
 } from "@/components/reui/frame";
 import { QueuePanel } from "@/components/room/queue/queue-panel";
+import { viewerOf } from "@/components/room/viewer";
 import { orpc } from "@/utils/orpc";
 
 import { participants, ROLE_LABELS } from "./format";
@@ -116,10 +117,20 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       retry: retryUnlessRefused,
     })
   );
+  const links = useQuery(
+    orpc.providers.status.queryOptions({
+      meta: INLINE_ERROR,
+      retry: retryUnlessRefused,
+    })
+  );
   const { refetch } = jam;
+  const { refetch: refetchLinks } = links;
   const handleRetry = useCallback(() => {
     refetch();
   }, [refetch]);
+  const handleRetryLinks = useCallback(() => {
+    refetchLinks();
+  }, [refetchLinks]);
   const handleCodeChange = useCallback(
     (regenerated: string) => {
       queryClient.setQueryData(
@@ -158,14 +169,21 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
     );
   }
 
-  // Each region holds its own placeholder until the jam is known, and the
-  // queue is asked for alongside the jam instead of after it.
-  const room = jam.data;
+  // A copy kept from an earlier visit may name a service the member has left
+  // since. So the jam and the member's links are read again at every visit,
+  // and each region holds its own placeholder until they are in.
+  const room = jam.isFetchedAfterMount ? jam.data : undefined;
+  if (room?.member.provider && links.isError) {
+    return (
+      <RoomColumn>
+        <LoadFailure onRetry={handleRetryLinks} retrying={links.isFetching}>
+          Tes services n'ont pas pu être chargés.
+        </LoadFailure>
+      </RoomColumn>
+    );
+  }
   const viewer = room
-    ? {
-        isHost: room.member.id === room.hostMemberId,
-        provider: room.member.provider,
-      }
+    ? viewerOf(room, links.isFetchedAfterMount ? links.data : undefined)
     : undefined;
 
   return (
@@ -187,7 +205,7 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       ) : (
         <RoomHeaderSkeleton />
       )}
-      {room && !room.member.provider ? <SpectatorNotice jamId={jamId} /> : null}
+      {viewer && !viewer.catalogue ? <SpectatorNotice jamId={jamId} /> : null}
       <div className="grid items-start gap-4 lg:grid-cols-3">
         <div className="min-w-0 lg:col-span-2">
           <QueuePanel jamId={jamId} viewer={viewer} />
