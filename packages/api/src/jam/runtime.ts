@@ -488,7 +488,7 @@ export const createJamRuntime = <Handle>({
     room: Room,
     memberId: string,
     release: () => boolean,
-    at = now()
+    at = clock.now()
   ) =>
     run(room.state.jamId, async () => {
       const { jamId } = room.state;
@@ -574,8 +574,10 @@ export const createJamRuntime = <Handle>({
     sync: Member["sync"]
   ) =>
     run(jamId, async () => {
-      const at = now();
-      const room = await roomFor(jamId, at);
+      // Check causality at the measurement's precision. Flooring here makes
+      // a same-tick observation appear to come from the future.
+      const at = clock.now();
+      const room = await roomFor(jamId, Math.floor(at));
       const member = room.state.members.find((m) => m.id === memberId);
       if (member?.provider === "spotify" && member.follow === "on") {
         await apply(room, fastForward(room.state, at));

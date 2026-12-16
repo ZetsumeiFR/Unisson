@@ -2,7 +2,12 @@ import { mock, onTestFinished, spyOn } from "bun:test";
 import { createRouterClient } from "@orpc/server";
 import type { Database } from "@unisson/db";
 import { user } from "@unisson/db/schema/auth";
-import { providerLink } from "@unisson/db/schema/unisson";
+import {
+  apiQuotaUsage,
+  jam,
+  providerLink,
+  track,
+} from "@unisson/db/schema/unisson";
 import type { RoomState } from "@unisson/sync/authority";
 import { FakeClock } from "@unisson/sync/testing";
 import { createJamRuntime } from "../jam/runtime";
@@ -12,7 +17,7 @@ import { createAppleCatalog } from "../providers/apple-catalog";
 import { createSpotifyCatalog } from "../providers/spotify-catalog";
 import { createAppRouter } from "../routers/index";
 import { testContext } from "./context";
-import { truncateAll } from "./db";
+import { assertTestDatabase, truncateAll } from "./db";
 
 export const appleSongs = (id: string) => ({
   data: [
@@ -76,12 +81,60 @@ export const fakeRuntime = (
   return { runtime, clock };
 };
 
+// Each suite owns a pool. Truncate once, then reuse the tables and indexes:
+// per-case TRUNCATE rewrites their files and forces expensive disk checkpoints.
+// Commit the reset so independent readers can still audit real publications.
+const initialized = new WeakSet<Database>();
+const resetRoom = async (db: Database, spotifyEnabled: boolean) => {
+  if (initialized.has(db)) {
+    await assertTestDatabase(db);
+  } else {
+    await truncateAll(db);
+    initialized.add(db);
+  }
+  const people = ["host", "fr", "us", "ca", "guest", "youtube"];
+  await db.transaction(async (tx) => {
+    // Foreign keys cascade to members, occurrences, matches and linked accounts.
+    await tx.delete(jam);
+    await tx.delete(track);
+    await tx.delete(apiQuotaUsage);
+    await tx.delete(user);
+    await tx
+      .insert(user)
+      .values(
+        people.map((id) => ({ id, email: `${id}@example.test`, name: id }))
+      );
+    await tx.insert(providerLink).values([
+      ...["fr", "us", "ca"].map((id) => ({
+        id,
+        userId: id,
+        provider: "apple_music" as const,
+        status: "linked" as const,
+        appleStorefront: id,
+      })),
+      {
+        id: "youtube",
+        userId: "youtube",
+        provider: "youtube_music",
+        status: "linked",
+      },
+      {
+        id: "host",
+        userId: "host",
+        provider: spotifyEnabled ? "spotify" : "apple_music",
+        appleStorefront: "fr",
+        status: "linked",
+      },
+    ]);
+  });
+};
+
 export const liveRoom = async (
   db: Database,
   spotifyEnabled = true,
   onPlayback?: (state: RoomState) => void
 ) => {
-  await truncateAll(db);
+  await resetRoom(db, spotifyEnabled);
   const { runtime, clock } = fakeRuntime(db, undefined, onPlayback);
   const urls: URL[] = [];
   const overrides = new Map<
@@ -177,35 +230,6 @@ export const liveRoom = async (
       },
     });
   };
-  await db.insert(user).values(
-    ["host", "fr", "us", "ca", "guest", "youtube"].map((id) => ({
-      id,
-      email: `${id}@example.test`,
-      name: id,
-    }))
-  );
-  await db.insert(providerLink).values([
-    ...["fr", "us", "ca"].map((id) => ({
-      id,
-      userId: id,
-      provider: "apple_music" as const,
-      status: "linked" as const,
-      appleStorefront: id,
-    })),
-    {
-      id: "youtube",
-      userId: "youtube",
-      provider: "youtube_music",
-      status: "linked",
-    },
-    {
-      id: "host",
-      userId: "host",
-      provider: spotifyEnabled ? "spotify" : "apple_music",
-      appleStorefront: "fr",
-      status: "linked",
-    },
-  ]);
   const host = client("host");
   const {
     id: jamId,

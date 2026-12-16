@@ -8,6 +8,7 @@ import {
   queueItem,
 } from "@unisson/db/schema/unisson";
 import type { RoomMember, RoomState } from "@unisson/sync/authority";
+import { timelineMs } from "@unisson/sync/authority";
 import type { PlaybackState } from "@unisson/sync/playback";
 import { eq, inArray, sql } from "drizzle-orm";
 import { active, present, queued } from "./match-needs";
@@ -187,9 +188,13 @@ export const persistRoom = (
         playbackRev: playback.playbackRev,
         queueVersion: playback.queueVersion,
         anchorPositionMs:
-          playback.status === "idle" ? 0 : playback.anchorPositionMs,
+          playback.status === "idle"
+            ? 0
+            : timelineMs(playback.anchorPositionMs),
         anchorAtMs:
-          playback.status === "idle" ? 0 : playback.anchorServerTimeMs,
+          playback.status === "idle"
+            ? 0
+            : timelineMs(playback.anchorServerTimeMs),
       })
       .where(eq(jamPlayback.jamId, jamId));
     signal?.throwIfAborted();
