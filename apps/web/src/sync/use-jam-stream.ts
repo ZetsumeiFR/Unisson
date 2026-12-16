@@ -44,7 +44,9 @@ export interface JamStreamParams {
 
 export interface JamStream
   extends Omit<SessionState, "key">,
-    Pick<JamSession, "asking" | "later" | "resubscribe" | "takeOver"> {}
+    Pick<JamSession, "asking" | "later" | "resubscribe" | "takeOver"> {
+  readonly session: JamSession;
+}
 
 /**
  * The jam as its stream tells it: replaced by each snapshot, extended by each
@@ -97,6 +99,7 @@ export const useJamStream = ({
     doubted,
     later: session.later,
     resubscribe: session.resubscribe,
+    session,
     status,
     takeOver: session.takeOver,
     view,
