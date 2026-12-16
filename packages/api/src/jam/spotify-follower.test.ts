@@ -59,8 +59,10 @@ const fixture = async (secondRoom = false) => {
     })
   );
   await host.queue.add({ jamId, source: { provider: "spotify", id: trackId } });
+  let otherId = jamId;
   if (secondRoom) {
     const other = await host.jam.create({ name: "Second room" });
+    otherId = other.id;
     await host.queue.add({
       jamId: other.id,
       source: { provider: "spotify", id: trackId },
@@ -70,13 +72,15 @@ const fixture = async (secondRoom = false) => {
   await room.drain();
   mock.restore();
   const calls: Request[] = [];
-  const responses = new Map<string, () => Response>();
+  const responses = new Map<string, () => Response | Promise<Response>>();
+  const times: number[] = [];
   const send = (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const request =
       input instanceof Request
         ? new Request(input, init)
         : new Request(input.toString(), init);
     calls.push(new Request(request.url, init));
+    times.push(clock.now());
     const respond = responses.get(new URL(request.url).pathname);
     return respond ? Promise.resolve(respond()) : network(request);
   };
@@ -84,19 +88,20 @@ const fixture = async (secondRoom = false) => {
     Object.assign(send, { preconnect: network.preconnect })
   );
   const reports: SpotifyReport[] = [];
+  const credentials = {
+    read: (id: string, _force?: boolean) => Promise.resolve(id),
+  };
   const limit = createSpotifyLimits(runtime.now);
   const start = () =>
     runtime.startSpotify(
       {
         baseUrl,
         limit,
-        getSpotifyAccessToken: (id) => Promise.resolve(id),
+        getSpotifyAccessToken: (id, force) => credentials.read(id, force),
       },
       (report) => reports.push(report)
     );
-  const launch = async (offset = 0) => {
-    await host.jam.command(play(jamId));
-    clock.advanceTo(clock.now() + offset);
+  const follow = async () => {
     const drain = start();
     const step = async (ms: number) => {
       clock.advanceTo(clock.now() + ms);
@@ -105,17 +110,252 @@ const fixture = async (secondRoom = false) => {
     await step(0);
     return step;
   };
+  const launch = async (offset = 0) => {
+    await host.jam.command(play(jamId));
+    clock.advanceTo(clock.now() + offset);
+    return follow();
+  };
   return {
     ...room,
+    otherId,
+    follow,
     launch,
     scenario,
     calls,
+    times,
     responses,
     reports,
+    credentials,
     baseUrl,
     limit,
   };
 };
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const edit = async ({ host, jamId }: Fixture, op: "pause" | "seek") => {
+  const stream = await host.jam.subscribe({ jamId });
+  const input = {
+    jamId,
+    commandId: crypto.randomUUID(),
+    expect: revision((await stream.next()).value),
+  };
+  await host.jam.command(
+    op === "seek" ? { ...input, op, positionMs: 20_000 } : { ...input, op }
+  );
+  await stream.return?.();
+};
+
+const hold = (room: Fixture, path: string) => {
+  const started = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<Response>();
+  room.responses.set(`/v1/me/player${path}`, () => {
+    started.resolve();
+    return reply.promise;
+  });
+  return { started: started.promise, release: reply.resolve };
+};
+const playing = (id: string, position: number) =>
+  Response.json({
+    is_playing: true,
+    progress_ms: position,
+    item: { id },
+  });
+
+test.each([0, 100])(
+  "T22-POLL overlapping jams share verification and every regular sample at %i ms RTT",
+  async (rtt) => {
+    const room = await fixture(true);
+    const { clock, reports, responses, host, jamId, otherId, calls, times } =
+      room;
+    const start = clock.now();
+    responses.set("/v1/me/player/play", () => {
+      clock.advanceTo(clock.now() + 60);
+      return new Response(null, { status: 204 });
+    });
+    responses.set("/v1/me/player", () => {
+      clock.advanceTo(clock.now() + rtt);
+      return playing(trackId, clock.now() - start);
+    });
+    const step = await room.follow();
+    await step(40);
+    await host.jam.command(play(jamId));
+    await step(0);
+    await step(150);
+    await step(1940);
+    await step(5000);
+    await step(5000);
+    await step(10_000);
+    const expected = [2250, 12_250 + rtt, 22_250 + 2 * rtt];
+    expect(
+      times.flatMap((time, index) =>
+        calls[index]?.url.endsWith("/player") ? [time - start] : []
+      )
+    ).toEqual(expected);
+    for (const id of [jamId, otherId]) {
+      const samples = reports.filter(
+        (report) => report.jamId === id && report.measured !== undefined
+      );
+      expect(samples.map((report) => report.measured)).toEqual(
+        expected.map((at) => start + at + rtt / 2)
+      );
+      expect(samples.at(-1)?.sync).toBe("synced");
+    }
+  }
+);
+
+test("T22-POLL two paused rooms started 15 s apart share one 30 s cadence", async () => {
+  const room = await fixture(true);
+  const { host, jamId, otherId, reports, calls } = room;
+  await edit({ ...room, jamId: otherId }, "pause");
+  const step = await room.follow();
+  await step(15_000);
+  await host.jam.command(play(jamId));
+  await edit(room, "pause");
+  await step(0);
+  await step(15_000);
+  await step(15_000);
+  expect(calls).toHaveLength(1);
+  await step(15_000);
+  expect(calls).toHaveLength(2);
+  expect(reports.filter((report) => report.measured)).toHaveLength(4);
+});
+
+test("T22-POLL short Retry-After does not accelerate a paused poll", async () => {
+  const room = await fixture();
+  const { host, jamId, responses, calls } = room;
+  await host.jam.command(play(jamId));
+  await edit(room, "pause");
+  responses.set(
+    "/v1/me/player",
+    () => new Response(null, { status: 429, headers: { "Retry-After": "1" } })
+  );
+  const step = await room.follow();
+  await step(30_000);
+  responses.clear();
+  await step(1000);
+  await step(9000);
+  await step(19_999);
+  expect(calls).toHaveLength(1);
+  await step(1);
+  expect(calls).toHaveLength(2);
+});
+
+test.each(["discovery", "token"])(
+  "T22-SPACING delayed %s keeps PUTs 250 ms apart at dispatch",
+  async (delay) => {
+    const room = await fixture();
+    const { clock, calls, times, credentials, responses } = room;
+    const start = clock.now();
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const wait = () => {
+      started.resolve();
+      return resume.promise;
+    };
+    if (delay === "discovery") {
+      responses.set("/v1/me/player/devices", async () => {
+        await wait();
+        return Response.json({
+          devices: [{ id: "D", is_active: true, is_restricted: false }],
+        });
+      });
+    } else {
+      credentials.read = async (id) => {
+        if (calls.length === 1) {
+          await wait();
+        }
+        return id;
+      };
+    }
+    responses.set("/v1/me/player/play", () => {
+      clock.advanceTo(clock.now() + 60);
+      return new Response(null, { status: 204 });
+    });
+    const launch = room.launch();
+    await started.promise;
+    clock.advanceTo(start + 100);
+    await edit(room, "seek");
+    clock.advanceTo(start + 350);
+    resume.resolve();
+    const step = await launch;
+    await step(0);
+    await step(189);
+    expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+    await step(1);
+    expect(times.filter((_, index) => calls[index]?.method === "PUT")).toEqual([
+      start + 350,
+      start + 600,
+    ]);
+    expect(await calls.at(-1)?.json()).toMatchObject({ position_ms: 21_000 });
+  }
+);
+
+test("T22-SPACING a deferred PUT retry uses one refresh even when the new token is denied", async () => {
+  const { launch, credentials, responses, reports, calls, times, clock } =
+    await fixture();
+  const start = clock.now();
+  let forced = 0;
+  credentials.read = (id, force) => {
+    if (force) {
+      forced += 1;
+    }
+    return Promise.resolve(`${id}-${forced}`);
+  };
+  responses.set(
+    "/v1/me/player/play",
+    () => new Response(null, { status: 401 })
+  );
+  const step = await launch();
+  await step(249);
+  expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+  await step(1);
+  expect(times.filter((_, index) => calls[index]?.method === "PUT")).toEqual([
+    start,
+    start + 250,
+  ]);
+  expect(forced).toBe(1);
+  expect(reports.at(-1)?.reason).toBe("SPOTIFY_TOKEN_INVALID");
+});
+
+test("T22-OBS pause during verification consumes the returning launch immediately", async () => {
+  const room = await fixture();
+  const { clock, calls, reports } = room;
+  const start = clock.now();
+  const step = await room.launch();
+  const read = hold(room, "");
+  const pending = step(2250);
+  await read.started;
+  clock.advanceTo(start + 2350);
+  await edit(room, "pause");
+  clock.advanceTo(start + 2450);
+  read.release(playing(trackId, 2850));
+  await pending;
+  expect(calls.at(-1)?.url).toContain("/pause?");
+  expect(reports.at(-1)?.measured).toBe(start + 2350);
+  expect(clock.now()).toBe(start + 2450);
+});
+
+test("T22-OBS a seek cannot overwrite a manual pick returned by an overlapping poll", async () => {
+  const room = await fixture();
+  const { clock, calls, reports } = room;
+  const start = clock.now();
+  const step = await room.launch();
+  await step(2250);
+  await step(5000);
+  const read = hold(room, "");
+  const pending = step(5000);
+  await read.started;
+  clock.advanceTo(start + 12_350);
+  await edit(room, "seek");
+  clock.advanceTo(start + 12_450);
+  read.release(playing("manual", 1500));
+  await pending;
+  await step(0);
+  room.responses.set("/v1/me/player", () => playing("manual", 11_500));
+  await step(10_000);
+  expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+  expect(reports.at(-1)?.sync).toBe("diverged");
+});
 
 test("two jams sharing one Spotify account make only one regular poll per ten seconds", async () => {
   const { launch, calls } = await fixture(true);
@@ -181,6 +421,28 @@ test("paused listener stops after ten minutes without a device and retries on re
   await step(30_000);
   expect(calls).toHaveLength(count + 20);
   await stream.return?.();
+});
+
+test("T22-UNLINK invalid token blocks playback and rejoin resumes after relinking", async () => {
+  const { launch, host, jamId, reports, responses } = await fixture();
+  responses.set(
+    "/v1/me/player/devices",
+    () => new Response(null, { status: 401 })
+  );
+  const step = await launch();
+  expect(reports.at(-1)).toMatchObject({
+    sync: "blocked",
+    reason: "SPOTIFY_TOKEN_INVALID",
+  });
+  expect((await host.providers.status()).spotify.linked).toBe(false);
+  responses.clear();
+  await db
+    .update(providerLink)
+    .set({ status: "linked", errorCode: null })
+    .where(eq(providerLink.id, "host"));
+  await host.jam.rejoin({ jamId });
+  await step(0);
+  expect(reports.at(-1)?.sync).toBe("settling");
 });
 
 test("first play denied Premium persists the reason and publishes blocked", async () => {

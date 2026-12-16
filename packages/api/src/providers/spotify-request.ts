@@ -4,14 +4,15 @@ import { providerLink } from "@unisson/db/schema/unisson";
 import { RateLimited } from "@unisson/sync/adapter";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { verifySpotify } from "./spotify-account";
+import { unlinkSpotify, verifySpotify } from "./spotify-account";
 import { NeedsDevice } from "./spotify-player";
 
 export interface SpotifyAccess {
   baseUrl: string;
   getSpotifyAccessToken: (
     userId: string,
-    force?: boolean
+    force?: boolean,
+    rejected?: string
   ) => Promise<string | null>;
   limit: (userId: string, response?: Response) => void;
 }
@@ -37,7 +38,8 @@ export const spotifyRequest = (
   userId: string,
   { baseUrl, getSpotifyAccessToken, limit }: SpotifyAccess,
   now: () => number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  beforePut?: (device: string, at: number) => void
 ) => {
   const guard = (response?: Response) => {
     try {
@@ -50,23 +52,44 @@ export const spotifyRequest = (
     }
   };
   const block = async (errorCode: Reason | null): Promise<never> => {
-    if (errorCode) {
-      await db
-        .update(providerLink)
-        .set({ errorCode })
-        .where(
-          and(
-            eq(providerLink.userId, userId),
-            eq(providerLink.provider, "spotify")
-          )
-        );
+    const link = and(
+      eq(providerLink.userId, userId),
+      eq(providerLink.provider, "spotify")
+    );
+    if (errorCode === "SPOTIFY_TOKEN_INVALID") {
+      await db.transaction(async (tx) => {
+        await tx
+          .update(providerLink)
+          .set({
+            status: "error",
+            errorCode,
+            displayName: null,
+            externalId: null,
+          })
+          .where(link);
+        await unlinkSpotify(tx, userId);
+      });
+    } else if (errorCode) {
+      await db.update(providerLink).set({ errorCode }).where(link);
     }
     throw new SpotifyBlocked(errorCode);
+  };
+  // The dispatch gate may defer a refreshed PUT to a later decide() turn.
+  // Do not grant a second refresh to that same credential on the next turn.
+  let deferredRetry: string | undefined;
+  const dispatch = (url: URL, at: number, token: string, retry: boolean) => {
+    if (retry) {
+      deferredRetry = token;
+    }
+    beforePut?.(url.searchParams.get("device_id") ?? "", at);
+    const retried = deferredRetry === token;
+    deferredRetry = undefined;
+    return retried;
   };
   const send = async (
     path: string,
     init?: RequestInit,
-    force = false
+    rejected?: string
   ): Promise<{
     response: Response;
     start: number;
@@ -74,7 +97,11 @@ export const spotifyRequest = (
   }> => {
     signal.throwIfAborted();
     guard();
-    const token = await getSpotifyAccessToken(userId, force);
+    const token = await getSpotifyAccessToken(
+      userId,
+      rejected !== undefined,
+      rejected
+    );
     signal.throwIfAborted();
     if (!token) {
       return block("SPOTIFY_TOKEN_INVALID");
@@ -82,8 +109,13 @@ export const spotifyRequest = (
     const headers = new Headers(init?.headers);
     headers.set("Authorization", `Bearer ${token}`);
     guard();
+    const url = new URL(`/v1/me/player${path}`, baseUrl);
     const start = now();
-    const response = await fetch(new URL(`/v1/me/player${path}`, baseUrl), {
+    const retried =
+      init?.method === "PUT"
+        ? dispatch(url, start, token, rejected !== undefined)
+        : rejected !== undefined;
+    const response = await fetch(url, {
       ...init,
       headers,
       signal,
@@ -91,7 +123,9 @@ export const spotifyRequest = (
     const end = now();
     switch (response.status) {
       case 401:
-        return force ? block("SPOTIFY_TOKEN_INVALID") : send(path, init, true);
+        return retried
+          ? block("SPOTIFY_TOKEN_INVALID")
+          : send(path, init, token);
       case 403: {
         if (
           premium.safeParse(await response.json().catch(() => null)).success

@@ -11,6 +11,8 @@ import { positionAt } from "./playback";
 import type { Binding, Member } from "./protocol";
 
 export interface FollowerTarget {
+  /** Process a transport revision without racing an outstanding player read. */
+  readonly awaitingObservation?: boolean;
   readonly binding: Binding | null;
   readonly clock: ClockEstimate;
   readonly playback: PlaybackState;
@@ -871,7 +873,7 @@ const apply = (
     return result(ctx, label ?? s.sync);
   }
   const available = s.lastCommand + caps.minCommandIntervalMs;
-  if (batch.blind || now < available) {
+  if (batch.blind || ctx.input.awaitingObservation || now < available) {
     const retry =
       available > now
         ? available

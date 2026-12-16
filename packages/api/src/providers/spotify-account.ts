@@ -159,26 +159,47 @@ export const createSpotifyTokenReader = (
   auth: Auth,
   enabled: boolean
 ) => {
-  const pending = new Map<string, Promise<string | null>>();
-  return (userId: string, force = false) => {
+  const pending = new Map<
+    string,
+    { force: boolean; request: Promise<string | null> }
+  >();
+  return (userId: string, force = false, rejected?: string) => {
     if (!enabled) {
       return Promise.resolve(null);
     }
-    const key = `${force}:${userId}`;
-    const active = pending.get(key);
-    if (active) {
-      return active;
+    const active = pending.get(userId);
+    if (active && (!force || active.force)) {
+      return active.request;
     }
-    const request = readToken(db, auth, userId, force).finally(() => {
-      pending.delete(key);
+    const read = async () => {
+      // A late 401 describes the credential sent, not necessarily the one
+      // currently stored. Join an ordinary read before deciding to rotate it.
+      if (force && rejected !== undefined) {
+        const current = await (active?.request ??
+          readToken(db, auth, userId, false));
+        if (current !== rejected) {
+          return current;
+        }
+      } else if (active) {
+        await active.request;
+      }
+      return readToken(db, auth, userId, force);
+    };
+    const request = read().finally(() => {
+      if (pending.get(userId)?.request === request) {
+        pending.delete(userId);
+      }
     });
-    pending.set(key, request);
+    pending.set(userId, { force, request });
     return request;
   };
 };
 
 // Spotify is playback-only, not a login method, so unlinking needs no fresh
 // sign-in.
-export const unlinkSpotify = async (db: Database, userId: string) => {
+export const unlinkSpotify = async (
+  db: Pick<Database, "delete">,
+  userId: string
+) => {
   await db.delete(account).where(spotifyAccountFilter(userId));
 };

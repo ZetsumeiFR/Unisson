@@ -16,10 +16,19 @@ import { createSpotifyPlayer, NeedsDevice } from "../providers/spotify-player";
 import type { SpotifyAccess } from "../providers/spotify-request";
 import { SpotifyBlocked, spotifyRequest } from "../providers/spotify-request";
 import { view } from "./room-streams";
+import type { Reading } from "./spotify-scope";
+import { spotifyScopes } from "./spotify-scope";
 
 const NEVER = Number.POSITIVE_INFINITY;
 const DEVICE_TIMEOUT = 600_000;
 const clock = { status: "ready", offsetMs: 0, uncertaintyMs: 0 } as const;
+class Deferred extends Error {
+  readonly until: number;
+  constructor(until: number) {
+    super("Spotify command interval");
+    this.until = until;
+  }
+}
 
 export interface SpotifyReport {
   driftMs?: number;
@@ -58,7 +67,7 @@ const listener = <Handle>(
   { db, access, now, scheduler, publish }: Options<Handle>,
   jamId: string,
   member: RoomMember,
-  nextPoll: Map<string, number>
+  connect: ReturnType<typeof spotifyScopes>
 ) => {
   const memberId = member.id;
   const controller = new AbortController();
@@ -68,6 +77,8 @@ const listener = <Handle>(
   let binding: Binding | null = null;
   let player: ProviderAdapter | undefined;
   let userId: string | undefined;
+  let scope: ReturnType<typeof connect> | undefined;
+  const inbox: Reading[] = [];
   let memory: FollowerMemory | undefined;
   let generation = 0;
   let pending: Promise<void> | undefined;
@@ -78,8 +89,25 @@ const listener = <Handle>(
   let wake = NEVER;
   let retry = 0;
   let refresh = true;
+  let reading = false;
   let stopped = false;
   let published = member.sync;
+  let dispatched = 0;
+
+  const beforePut = (device: string, at: number) => {
+    if (!(player && scope)) {
+      throw new Error("Missing Spotify adapter");
+    }
+    const available = scope.commands.get(device) ?? at;
+    if (available > at) {
+      throw new Deferred(available);
+    }
+    dispatched = at;
+    scope.commands.set(device, at + player.capabilities.minCommandIntervalMs);
+  };
+
+  const commandPlayer = (id: string) =>
+    createSpotifyPlayer(spotifyRequest(db, id, access, now, signal, beforePut));
 
   const resolve = async (target: RoomState["playback"]) => {
     if (!userId) {
@@ -91,9 +119,9 @@ const listener = <Handle>(
         throw new Error("Missing Spotify member");
       }
       userId = row.id;
-      player = createSpotifyPlayer(
-        spotifyRequest(db, userId, access, now, signal)
-      );
+      signal.throwIfAborted();
+      scope = connect(userId, receive);
+      player = commandPlayer(userId);
     }
     if (target.status === "idle") {
       return null;
@@ -126,7 +154,7 @@ const listener = <Handle>(
     wake = decision.wakeAtMs ?? NEVER;
     if (action) {
       verify =
-        memory.lastCommand +
+        dispatched +
         (adapter.capabilities.maxEffectMs ?? 2000) +
         adapter.capabilities.observationStalenessMs;
     } else if (
@@ -146,6 +174,10 @@ const listener = <Handle>(
       reason?: Member["syncReason"]
     ) => Promise<void>
   ) => {
+    if (error instanceof Deferred) {
+      wake = error.until;
+      return;
+    }
     if (error instanceof SpotifyBlocked) {
       await report("blocked", error.reason);
       stopped = true;
@@ -158,6 +190,9 @@ const listener = <Handle>(
     retry = now() + delay;
     wake = retry;
     if (error instanceof NeedsDevice) {
+      if (userId) {
+        player = commandPlayer(userId);
+      }
       missingSince ??= now();
       await report("needsDevice");
     } else if (!(error instanceof RateLimited)) {
@@ -165,42 +200,61 @@ const listener = <Handle>(
     }
   };
 
-  const read = async (
-    target: RoomState["playback"],
-    interval: number,
-    current: () => boolean
-  ) => {
-    if (refresh) {
-      binding = await resolve(target);
-      if (!current()) {
-        return;
-      }
-      refresh = false;
-      poll = binding ? now() + interval : NEVER;
-    }
+  const observation = async (interval: number) => {
     const at = now();
-    if (player && userId && at >= Math.min(poll, verify)) {
-      // Only a command verification may precede the account's next regular GET.
-      const available = nextPoll.get(userId) ?? at;
-      if (at < verify && at < available) {
-        poll = available;
-        return;
+    const checking = at >= verify;
+    const spacing = checking
+      ? player?.capabilities.minCommandIntervalMs
+      : interval;
+    const request =
+      inbox.shift() ??
+      (at >= Math.min(poll, verify) && spacing
+        ? scope?.read(spacing)
+        : undefined);
+    if (typeof request === "number") {
+      if (checking) {
+        verify = request;
       }
-      nextPoll.set(userId, at + 10_000);
-      const sample = await player.observe();
+      poll = Math.max(poll, request);
+      return;
+    }
+    if (!request) {
+      return;
+    }
+    reading = true;
+    try {
+      return await request;
+    } finally {
+      reading = false;
       verify = NEVER;
-      poll = binding ? now() + interval : NEVER;
-      return sample;
+      poll = binding
+        ? now() + (playback?.status === "paused" ? 30_000 : 10_000)
+        : NEVER;
     }
   };
 
-  const tick = async () => {
+  const latest = async (): Promise<RoomState["playback"] | undefined> => {
     const target = playback;
+    if (!target || signal.aborted || !refresh) {
+      return target;
+    }
+    const resolved = await resolve(target);
+    if (playback !== target) {
+      return latest();
+    }
+    binding = resolved;
+    refresh = false;
+    poll = binding
+      ? now() + (target.status === "paused" ? 30_000 : 10_000)
+      : NEVER;
+    return target;
+  };
+
+  const tick = async () => {
+    let target = playback;
     if (!target || signal.aborted) {
       return;
     }
-    const version = generation;
-    const current = () => !signal.aborted && version === generation;
     let sample: Observation | null | undefined;
     const report = async (
       sync: Member["sync"],
@@ -214,64 +268,84 @@ const listener = <Handle>(
           reason,
           measured: sample?.measuredAtMs,
           driftMs:
+            target &&
             sample?.track &&
             sample.track.providerTrackId === binding?.providerTrackId
               ? sample.positionMs - positionAt(target, sample.measuredAtMs)
               : undefined,
         },
-        current
+        () => !signal.aborted
       );
       published = sync;
     };
     const interval = target.status === "paused" ? 30_000 : 10_000;
     try {
-      sample = await read(target, interval, current);
-      if (!(player && current())) {
+      if (refresh) {
+        await latest();
+      }
+      sample = await observation(interval);
+      target = await latest();
+      if (!(target && player) || signal.aborted) {
         return;
       }
       const sync = await apply(target, player, sample);
       missingSince = undefined;
       retry = 0;
-      if (current() && (sample || sync !== published)) {
+      if (!signal.aborted && (sample || sync !== published)) {
         await report(sync);
       }
     } catch (error) {
-      if (current()) {
+      if (!signal.aborted) {
         await failure(error, interval, report);
       }
     }
   };
 
+  const run = () => {
+    cancel?.();
+    if (signal.aborted || stopped || pending) {
+      return;
+    }
+    if (missingSince !== undefined && now() >= missingSince + DEVICE_TIMEOUT) {
+      stopped = true;
+      return;
+    }
+    const version = generation;
+    pending = tick()
+      .catch((error) => {
+        console.error("Spotify report failed", jamId, memberId, error);
+        wake = now() + 10_000;
+      })
+      .finally(() => {
+        pending = undefined;
+        if (inbox.length) {
+          run();
+          return;
+        }
+        const next =
+          version === generation ? Math.min(wake, poll, verify) : now();
+        arm(Math.max(next, retry));
+      });
+  };
   const arm = (deadline: number) => {
     cancel?.();
     if (signal.aborted || stopped || pending || deadline === NEVER) {
       return;
     }
-    const timer = scheduler.setTimeout(
-      () => {
-        if (
-          missingSince !== undefined &&
-          now() >= missingSince + DEVICE_TIMEOUT
-        ) {
-          stopped = true;
-          return;
-        }
-        const version = generation;
-        pending = tick()
-          .catch((error) => {
-            console.error("Spotify report failed", jamId, memberId, error);
-            wake = now() + 10_000;
-          })
-          .finally(() => {
-            pending = undefined;
-            const next =
-              version === generation ? Math.min(wake, poll, verify) : now();
-            arm(Math.max(next, retry));
-          });
-      },
-      Math.max(0, deadline - now())
-    );
+    const timer = scheduler.setTimeout(run, Math.max(0, deadline - now()));
     cancel = () => scheduler.clearTimeout(timer);
+  };
+  const receive = (request: Reading) => {
+    if (!stopped && (binding || verify !== NEVER)) {
+      inbox.push(request);
+      run();
+    }
+  };
+  const drain = async (): Promise<void> => {
+    if (pending) {
+      await pending;
+      return drain();
+    }
   };
   return {
     ordinal: member.joinOrdinal,
@@ -279,25 +353,41 @@ const listener = <Handle>(
       if (next.playbackRev === playback?.playbackRev && !resolved) {
         return;
       }
+      refresh ||= resolved || playback?.currentItemId !== next.currentItemId;
       playback = next;
-      refresh = true;
       generation += 1;
+      if (reading && player) {
+        const decision = decide(
+          {
+            playback: next,
+            binding: refresh ? null : binding,
+            clock,
+            awaitingObservation: true,
+          },
+          [],
+          player.capabilities,
+          memory,
+          now()
+        );
+        ({ memory } = decision);
+      }
       if (next.status === "idle" && !memory && !pending) {
         cancel?.();
         return;
       }
       arm(Math.max(now() + stagger, retry));
     },
-    drain: () => pending,
+    drain,
     stop: () => {
       controller.abort();
+      scope?.close();
       cancel?.();
     },
   };
 };
 
 export const createSpotifyFollower = <Handle>(options: Options<Handle>) => {
-  const nextPoll = new Map<string, number>();
+  const connect = spotifyScopes(options.db, options.access, options.now);
   const rooms = new Map<
     string,
     Map<string, ReturnType<typeof listener<Handle>>>
@@ -328,7 +418,7 @@ export const createSpotifyFollower = <Handle>(options: Options<Handle>) => {
     }
     for (const member of eligible) {
       const loop =
-        loops.get(member.id) ?? listener(options, jamId, member, nextPoll);
+        loops.get(member.id) ?? listener(options, jamId, member, connect);
       loops.set(member.id, loop);
       loop.update(playback, resolved);
     }

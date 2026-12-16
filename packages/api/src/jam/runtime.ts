@@ -571,7 +571,8 @@ export const createJamRuntime = <Handle>({
         if (
           !report &&
           member.provider === "spotify" &&
-          member.sync === "needsDevice"
+          (member.sync === "needsDevice" ||
+            member.syncReason === "SPOTIFY_TOKEN_INVALID")
         ) {
           spotify?.update(room.state, false, member.id);
         }
