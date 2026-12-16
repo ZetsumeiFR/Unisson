@@ -35,7 +35,7 @@ const steps = [
     title: "Installer l’agent Windows",
     icon: DownloadIcon,
     detail:
-      "Installe Unisson Bridge sur le PC où tu écoutes YouTube Music. Ouvre l’agent depuis la zone de notification de Windows.",
+      "Le programme d’installation et son guide seront bientôt disponibles. Si Unisson Bridge est déjà installé sur ton PC, ouvre-le depuis la zone de notification de Windows.",
   },
   {
     title: "Associer ton compte",
@@ -154,13 +154,16 @@ const PairingCard = ({ initialCode }: { initialCode: string }) => {
       </Card>
     );
   }
-  const disabled = !request.isSuccess || decision.isPending;
+  const disabled = !request.isSuccess || request.isFetching || !decision.isIdle;
   const error = decision.error ?? request.error;
   const changeCode = (value: string) => {
     decision.reset();
     setCode(normalize(value));
   };
-  const retry = () => request.refetch();
+  const retry = () => {
+    decision.reset();
+    return request.refetch();
+  };
   const approve = () => decision.mutate("approve");
   const deny = () => decision.mutate("deny");
   return (
@@ -209,7 +212,7 @@ const PairingCard = ({ initialCode }: { initialCode: string }) => {
               <span className="sr-only">Vérification en cours</span>
             </Skeleton>
           ) : null}
-          {request.data ? (
+          {request.data && !disabled ? (
             <p className="wrap-anywhere">
               Unisson Bridge pourra accéder à ton compte Unisson.
               {request.data.scope
@@ -218,7 +221,7 @@ const PairingCard = ({ initialCode }: { initialCode: string }) => {
             </p>
           ) : null}
           {error ? <p>{error.message}</p> : null}
-          {request.isError ? (
+          {error ? (
             <Button onClick={retry} type="button" variant="outline">
               Réessayer
             </Button>

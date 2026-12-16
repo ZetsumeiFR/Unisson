@@ -193,7 +193,7 @@ export const ProviderOnboarding = () => {
         <ConnectStep
           busy={spotify.busy}
           notice={notice}
-          onConnect={current.id === "spotify" ? spotify.connect : undefined}
+          onConnect={current.id === "youtube" ? "/appairage" : spotify.connect}
           onSkip={leave}
           service={current}
           verifying={spotify.verifying}
