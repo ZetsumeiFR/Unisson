@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15,14 +15,12 @@ import { Spinner } from "@unisson/ui/components/spinner";
 import { cn } from "@unisson/ui/lib/utils";
 import { Trash2Icon, XIcon } from "lucide-react";
 import type { RefObject } from "react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { failureCause, hasCode } from "@/components/jams/request";
-import { useViewerChecks, ViewerMoved } from "@/components/room/viewer-checks";
+import { useViewerChecks } from "@/components/room/viewer-checks";
 import { REVEAL } from "@/lib/reveal";
 import { orpc } from "@/utils/orpc";
-
-import { rereadQueue } from "./queue-data";
 
 const removeFailure = (error: unknown): string => {
   if (hasCode(error, "FORBIDDEN")) {
@@ -38,6 +36,11 @@ const removeFailure = (error: unknown): string => {
 };
 
 export interface RemoveTrackProps {
+  /**
+   * The row stops answering while the server confirms the host, and so does
+   * a confirmation already open: it stays, and removes nothing until then.
+   */
+  readonly disabled: boolean;
   /** Takes focus after a removal, when the row and its button are gone. */
   readonly focusAfterRef: RefObject<HTMLElement | null>;
   readonly itemId: string;
@@ -48,36 +51,38 @@ export interface RemoveTrackProps {
 }
 
 export const RemoveTrack = ({
+  disabled,
   focusAfterRef,
   itemId,
   jamId,
   title,
   version,
 }: RemoveTrackProps) => {
-  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [isRemoved, setIsRemoved] = useState(false);
+  const openRef = useRef<boolean>(false);
   const checks = useViewerChecks();
   const { error, isError, isPending, mutate, reset } = useMutation(
     orpc.queue.remove.mutationOptions({
-      // A track is removed only for a host the server still takes for one.
-      mutationFn: async (input) => {
-        await checks.confirm();
-        return checks.guard(orpc.queue.remove.call(input));
-      },
-      // A refusal means the list on screen is out of date: read it again.
-      onError: () => {
-        rereadQueue(queryClient, jamId);
-      },
+      // A refusal has the room read again who is looking.
+      mutationFn: (input) => checks.guard(orpc.queue.remove.call(input)),
       onSuccess: () => {
         setIsRemoved(true);
+        openRef.current = false;
         setOpen(false);
-        rereadQueue(queryClient, jamId);
       },
     })
   );
-  // The room is reading again a viewer who moved: it shows what changed.
-  const isRefused = isError && !(error instanceof ViewerMoved);
+  // The stream may take the row away before the request's own answer lands.
+  // The confirmation goes with the row: the focus it held goes to the queue.
+  useEffect(
+    () => () => {
+      if (openRef.current) {
+        focusAfterRef.current?.focus();
+      }
+    },
+    [focusAfterRef]
+  );
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -89,6 +94,7 @@ export const RemoveTrack = ({
         reset();
         setIsRemoved(false);
       }
+      openRef.current = next;
       setOpen(next);
     },
     [isPending, reset]
@@ -100,6 +106,7 @@ export const RemoveTrack = ({
   return (
     <AlertDialog onOpenChange={handleOpenChange} open={open}>
       <AlertDialogTrigger
+        disabled={disabled}
         render={
           <Button
             aria-label={`Retirer « ${title} » de la file`}
@@ -121,7 +128,7 @@ export const RemoveTrack = ({
             « {title} » quittera la file d'attente de tous les participants.
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {isRefused ? (
+        {isError ? (
           <p className={cn("text-destructive text-xs", REVEAL)} role="alert">
             {removeFailure(error)}
           </p>
@@ -131,7 +138,7 @@ export const RemoveTrack = ({
             <span className="truncate">Annuler</span>
           </AlertDialogCancel>
           <AlertDialogAction
-            disabled={isPending}
+            disabled={disabled || isPending}
             onClick={handleConfirm}
             type="button"
             variant="destructive"

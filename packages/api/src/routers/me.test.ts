@@ -281,6 +281,29 @@ test("leaving an older jam preserves the newer web lease with both reads pending
   await tab.return?.();
 });
 
+test("a web stream that comes back by itself does not take the player from the bridge opened since", async () => {
+  const { client, code, jamId, runtime, clock } = await liveRoom(db);
+  const agent = client("youtube");
+  const web = client("youtube", runtime, "web");
+  await agent.jam.join({ code, provider: "youtube_music" });
+  const tab = await web.jam.subscribe({ jamId });
+  const held = await readSnapshot(tab);
+  await tab.return?.();
+  const bridge = await agent.me.playback.subscribe();
+  const playing = await readSnapshot(bridge);
+
+  const again = await web.jam.subscribe({ jamId, leaseId: held.leaseId });
+  const follower = await readSnapshot(again);
+  const sample = { jamId, sync: "synced", observedAtMs: clock.now() } as const;
+  await agent.jam.report({ ...sample, leaseId: playing.leaseId });
+  await expect(
+    web.jam.report({ ...sample, leaseId: follower.leaseId })
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect((await again.next()).value).toMatchObject({ code: "LEASE_LOST" });
+  await again.return?.();
+  await bridge.return?.();
+});
+
 test("a bridge competes in a new room but returning to a lost lease requires explicit resubscription", async () => {
   const { client, host, code, jamId, runtime, clock } = await liveRoom(db);
   const agent = client("youtube");

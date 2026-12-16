@@ -10,6 +10,9 @@ interface Subscriber {
   close: () => Promise<void>;
   displaced: boolean;
   id: string;
+  // The member's player as this stream holds it. A stream that comes back
+  // with the lease its client held speaks for that lease, not a new one.
+  lease: string;
   lostRooms?: Set<string>;
   memberId: string;
   retire: () => boolean;
@@ -88,6 +91,10 @@ export const createStreams = (db: Database, jamId: string) => {
   const publisher = new EventPublisher<Record<string, Commit>>();
   const subscribers = new Set<Subscriber>();
   const leases = new Map<string, Subscriber>();
+  // The lease that last took each member's player. It outlives its stream: a
+  // client that comes back by itself is told whether the member opened
+  // another player in the meantime.
+  const holders = new Map<string, string>();
   const displacedSessions = new Map<string, Set<string>>();
 
   const presence = () => {
@@ -119,6 +126,11 @@ export const createStreams = (db: Database, jamId: string) => {
     for (const id of event.removeMemberIds) {
       displacedSessions.delete(id);
     }
+    for (const id of holders.keys()) {
+      if (!clients.has(id)) {
+        holders.delete(id);
+      }
+    }
     for (const subscriber of subscribers) {
       const { memberId, displaced } = subscriber;
       if (
@@ -133,6 +145,7 @@ export const createStreams = (db: Database, jamId: string) => {
         displace(prior);
       }
       leases.set(memberId, subscriber);
+      holders.set(memberId, subscriber.lease);
     }
   };
 
@@ -151,11 +164,11 @@ export const createStreams = (db: Database, jamId: string) => {
         (s) =>
           s.memberId === memberId &&
           s.sessionId === sessionId &&
-          s.id === leaseId &&
+          s.lease === leaseId &&
           s.admittedAt !== undefined &&
           !s.displaced
       );
-    if (!stream || stream.id !== leaseId) {
+    if (!stream || stream.lease !== leaseId) {
       throw new ORPCError("FORBIDDEN");
     }
   };
@@ -215,7 +228,8 @@ export const createStreams = (db: Database, jamId: string) => {
       initial: Awaited<ReturnType<typeof view>>;
     }>,
     disconnect: (release: () => boolean) => Promise<void>,
-    lostRooms?: Set<string>
+    lostRooms?: Set<string>,
+    resume?: string | null
   ) => {
     signal?.throwIfAborted();
     const id = crypto.randomUUID();
@@ -229,6 +243,7 @@ export const createStreams = (db: Database, jamId: string) => {
     };
     const subscriber: Subscriber = {
       id,
+      lease: id,
       lostRooms,
       displaced: false,
       userId,
@@ -265,8 +280,18 @@ export const createStreams = (db: Database, jamId: string) => {
         }
         const { event, initial } = await connect(controller.signal, (seq) => {
           subscriber.admittedAt = seq;
-          if (lostRooms?.has(jamId)) {
+          const holder = holders.get(memberId);
+          // A stream its client opened by itself names the lease that client
+          // held, null for none. It keeps that lease unless a stream the
+          // member asked for took the player since: then it only follows, as
+          // in a room where it lost.
+          if (
+            lostRooms?.has(jamId) ||
+            (resume !== undefined && holder !== undefined && holder !== resume)
+          ) {
             displace(subscriber);
+          } else if (resume) {
+            subscriber.lease = resume;
           }
           // Order by completed admission, not by reservation.
           subscribers.delete(subscriber);
@@ -274,7 +299,7 @@ export const createStreams = (db: Database, jamId: string) => {
         });
         yield {
           type: "snapshot",
-          leaseId: id,
+          leaseId: subscriber.lease,
           protocolVersion: PROTOCOL_VERSION,
           jamId,
           epoch: event.epoch,

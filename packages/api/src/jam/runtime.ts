@@ -587,7 +587,8 @@ export const createJamRuntime = <Handle>({
     userId: string,
     sessionId: string,
     signal?: AbortSignal,
-    lostRooms?: Set<string>
+    lostRooms?: Set<string>,
+    resume?: string | null
   ) =>
     run(jamId, async () => {
       signal?.throwIfAborted();
@@ -599,7 +600,8 @@ export const createJamRuntime = <Handle>({
         signal,
         (pending, admit) => connect(room, member.id, userId, pending, admit),
         (release) => disconnect(room, member.id, release),
-        lostRooms
+        lostRooms,
+        resume
       );
     });
 
@@ -861,9 +863,13 @@ export const createJamRuntime = <Handle>({
       jamId: string,
       userId: string,
       sessionId: string,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      lostRooms?: Set<string>,
+      resume?: string | null
     ) =>
-      sessionTurn(sessionId, () => subscribe(jamId, userId, sessionId, signal)),
+      sessionTurn(sessionId, () =>
+        subscribe(jamId, userId, sessionId, signal, lostRooms, resume)
+      ),
     revokeSession: (sessionId: string) =>
       sessionTurn(sessionId, () => revokeSession(sessionId)),
     observeSpotify,

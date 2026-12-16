@@ -2,10 +2,7 @@ import type { ReactNode } from "react";
 import { createContext, use, useMemo } from "react";
 
 import { hasCode, retryUnlessRefused } from "@/components/jams/request";
-import { orpc } from "@/utils/orpc";
-
-import type { Viewer } from "./viewer";
-import { scopeOf, viewerOf } from "./viewer";
+import type { Asking } from "@/sync/jam-session";
 
 /** The server no longer reports the viewer a request was made for. */
 export class ViewerMoved extends Error {
@@ -23,41 +20,23 @@ export const retryUnlessMoved = (
 ): boolean =>
   !(error instanceof ViewerMoved) && retryUnlessRefused(failureCount, error);
 
-interface Read {
-  readonly state: { readonly error: unknown };
-}
-
-/** Whether a read was refused by the server, or found the viewer moved. */
-export const wasTurnedAway = ({ state }: Read): boolean =>
-  state.error instanceof ViewerMoved || hasCode(state.error, "FORBIDDEN");
-
 /**
- * For a read's `refetchOnMount` and `retryOnMount`. A read that was turned
- * away has had the room read the viewer again. If that leaves the viewer as
- * they were, the read is not sent again on its own, which would have the room
- * ask in a loop: its failure is shown, with a retry.
- */
-export const unlessTurnedAway = (read: Read): boolean => !wasTurnedAway(read);
-
-/**
- * The server answers for whoever the member is when a request reaches it,
- * which another device may have changed since the room last read it. These
- * checks tie a request to the viewer it was made for.
+ * The jam's stream tells the room who is looking, as it changes. It does not
+ * carry the member's links, which another device may change too. These checks
+ * tie a request to the viewer it was made for where the stream cannot.
  */
 export interface ViewerChecks {
   /**
-   * Asks the server who is looking, now. Rejects with `ViewerMoved`, and has
-   * the room read the viewer again, unless the answer is the viewer these
-   * checks stand for.
-   */
-  readonly confirm: (signal?: AbortSignal) => Promise<void>;
-  /**
    * Passes a request through. A refusal says the member's rights are not what
-   * the room shows: the room reads the viewer again.
+   * the room showed when the request left: the room reads the viewer again.
    */
   readonly guard: <T>(request: Promise<T>) => Promise<T>;
-  /** Has the room read the viewer again, and gives what to throw. */
-  readonly moved: () => ViewerMoved;
+  /**
+   * Notes the viewer a request is made for. What it returns is for an answer
+   * that shows the viewer was someone else: it has the room read the viewer
+   * again, and gives what to throw.
+   */
+  readonly watch: () => () => ViewerMoved;
 }
 
 const Checks = createContext<ViewerChecks | null>(null);
@@ -71,69 +50,41 @@ export const useViewerChecks = (): ViewerChecks => {
 };
 
 export interface ViewerChecksProviderProps {
+  /**
+   * Notes what the room shows as a request leaves. What it returns is for the
+   * answer showing that the room's idea of the viewer was out of date.
+   */
+  readonly asking: Asking;
   readonly children: ReactNode;
-  readonly jamId: string;
-  /** Called when something shows the room's idea of the viewer is out of date. */
-  readonly onMoved: () => void;
-  /** The viewer the room shows; unknown while it is being read. */
-  readonly viewer: Viewer | undefined;
 }
 
 export const ViewerChecksProvider = ({
+  asking,
   children,
-  jamId,
-  onMoved,
-  viewer,
 }: ViewerChecksProviderProps) => {
-  const isHost = viewer?.isHost;
-  const scope = viewer && scopeOf(viewer.catalogue);
   const checks = useMemo<ViewerChecks>(() => {
-    const moved = () => {
-      onMoved();
-      return new ViewerMoved();
+    const watch = () => {
+      const refused = asking();
+
+      return () => {
+        refused();
+        return new ViewerMoved();
+      };
     };
     const guard = async <T,>(request: Promise<T>): Promise<T> => {
+      const refused = asking();
       try {
         return await request;
       } catch (error) {
         if (hasCode(error, "FORBIDDEN")) {
-          onMoved();
+          refused();
         }
         throw error;
-      }
-    };
-    const read = async (signal?: AbortSignal) => {
-      try {
-        return await Promise.all([
-          orpc.jam.get.call({ jamId }, { signal }),
-          orpc.providers.status.call(undefined, { signal }),
-        ]);
-      } catch (error) {
-        // The jam is gone, or the member is no longer in it.
-        if (hasCode(error, "FORBIDDEN", "NOT_FOUND")) {
-          onMoved();
-        }
-        throw error;
-      }
-    };
-    const confirm = async (signal?: AbortSignal) => {
-      // An unknown viewer is already being read: there is nothing to confirm.
-      if (scope === undefined) {
-        throw new ViewerMoved();
-      }
-      const [room, links] = await read(signal);
-      const now = viewerOf(room, links);
-      const isSame =
-        now !== undefined &&
-        now.isHost === isHost &&
-        scopeOf(now.catalogue) === scope;
-      if (!isSame) {
-        throw moved();
       }
     };
 
-    return { confirm, guard, moved };
-  }, [isHost, jamId, onMoved, scope]);
+    return { guard, watch };
+  }, [asking]);
 
   return <Checks value={checks}>{children}</Checks>;
 };

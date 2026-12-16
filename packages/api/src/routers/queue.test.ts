@@ -1398,6 +1398,74 @@ test.each(["leave", "remove", "switch", "end", "reorder", "second listener"])(
   }
 );
 
+test("a search that expects another storefront or service is refused before any catalogue is asked", async () => {
+  const { id: jamId, inviteCode: code } = await room();
+  const listener = client("apple");
+  await listener.jam.join({ code, provider: "apple_music" });
+  await app.drain();
+  urls.length = 0;
+  const conflict = { code: "CONFLICT" };
+  await expect(
+    listener.catalog.search({
+      jamId,
+      q: "Aya",
+      expect: { provider: "apple_music", storefront: "us" },
+    })
+  ).rejects.toMatchObject(conflict);
+  await expect(
+    listener.catalog.search({
+      jamId,
+      q: "Aya",
+      expect: { provider: "spotify", storefront: "" },
+    })
+  ).rejects.toMatchObject(conflict);
+  expect(urls).toEqual([]);
+  expect(
+    await listener.catalog.search({
+      jamId,
+      q: "Aya",
+      expect: { provider: "apple_music", storefront: "fr" },
+    })
+  ).toMatchObject([appleSource]);
+  expect(urls.map((url) => url.pathname)).toEqual(["/v1/catalog/fr/search"]);
+});
+
+test("words typed for Spotify spend no YouTube quota once the member has moved to YouTube Music", async () => {
+  const { id: jamId } = await room();
+  await db.insert(providerLink).values({
+    id: "host-video",
+    userId: "host",
+    provider: "youtube_music",
+    status: "linked",
+  });
+  await client().jam.setProvider({ jamId, provider: "youtube_music" });
+  await app.drain();
+  urls.length = 0;
+  const typed = { provider: "spotify", storefront: "" } as const;
+  // An uncached query, and one that would come back empty: neither is sent.
+  const refusals = await Promise.allSettled(
+    ["video", "nothing"].map((q) =>
+      client().catalog.search({ jamId, q, expect: typed })
+    )
+  );
+  expect(refusals).toMatchObject([
+    { status: "rejected", reason: { code: "CONFLICT" } },
+    { status: "rejected", reason: { code: "CONFLICT" } },
+  ]);
+  expect(urls).toEqual([]);
+  expect(await db.select().from(apiQuotaUsage)).toEqual([]);
+  expect(
+    await client().catalog.search({
+      jamId,
+      q: "video",
+      expect: { provider: "youtube_music", storefront: "" },
+    })
+  ).toMatchObject([{ id: "video1", provider: "youtube_music" }]);
+  expect(
+    (await db.select().from(apiQuotaUsage)).map((usage) => usage.key)
+  ).toContain("youtube:search");
+});
+
 const exhausted = {
   code: "YOUTUBE_QUOTA_EXHAUSTED",
   message: "Quota YouTube du jour épuisé, réessaie demain.",
