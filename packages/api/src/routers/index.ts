@@ -7,7 +7,8 @@ import { createCatalogRouter } from "./catalog";
 import { configRouter } from "./config";
 import { devicesRouter } from "./devices";
 import { clockRouter, jamRouter } from "./jam";
-import { providersRouter } from "./providers";
+import { meRouter } from "./me";
+import { createProvidersRouter } from "./providers";
 import { createQueueRouter } from "./queue";
 
 export const createAppRouter = (resolver = createResolver()) => {
@@ -17,6 +18,7 @@ export const createAppRouter = (resolver = createResolver()) => {
     clock: clockRouter,
     config: configRouter,
     devices: devicesRouter,
+    me: meRouter,
     jam: {
       ...jamRouter,
       join: jamRouter.join.use(async ({ context, next }) => {
@@ -34,7 +36,7 @@ export const createAppRouter = (resolver = createResolver()) => {
         return result;
       }),
     },
-    providers: providersRouter,
+    providers: createProvidersRouter(schedule),
     queue: createQueueRouter(resolver, schedule),
     healthCheck: publicProcedure.handler(() => "OK"),
     privateData: protectedProcedure.handler(({ context }) => ({
