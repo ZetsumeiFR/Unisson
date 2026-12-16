@@ -373,6 +373,8 @@ export type FollowerMemory = Readonly<
 >;
 interface Decision {
   readonly actions: readonly ProviderCommand[];
+  /** Accepted evidence without the proposed command, for a rejected dispatch. */
+  readonly beforeCommand?: FollowerMemory;
   readonly memory: FollowerMemory;
   readonly sync: Sync;
   /** Local monotonic deadline. Re-evaluate deferred transport with []; if
@@ -837,6 +839,7 @@ const dispatch = (
 ) => {
   const { state: s, now } = ctx;
   const { label, want } = goal;
+  const beforeCommand = { ...s, side: { ...s.side } };
   if (changed) {
     s.applied = want;
     if (intent === "play") {
@@ -852,7 +855,7 @@ const dispatch = (
     s.corrections = [...s.corrections, now];
   }
   const command = issue(ctx, intent);
-  return result(ctx, label ?? "settling", [command]);
+  return { ...result(ctx, label ?? "settling", [command]), beforeCommand };
 };
 
 const apply = (

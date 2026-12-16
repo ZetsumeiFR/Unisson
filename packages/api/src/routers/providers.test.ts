@@ -227,6 +227,32 @@ const rotated = () =>
     token_type: "Bearer",
   });
 
+test("T22-REFRESH/UNLINK an obsolete profile denial cannot unlink a newly verified account", async () => {
+  const { rpc, clock, userId } = await linkedPlayer(false);
+  const held = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  mockFetch(() => {
+    started.resolve();
+    return held.promise;
+  });
+  const pending = rpc.verifySpotify();
+  await started.promise;
+  clock.advanceTo(100);
+  await rpc.unlink({ provider: "spotify" });
+  await insertAccount(userId);
+  mockFetch(() => Response.json({ ...profile, display_name: "Replacement" }));
+  await rpc.verifySpotify();
+  clock.advanceTo(200);
+  held.resolve(new Response(null, { status: 401 }));
+  await expect(pending).rejects.toMatchObject({ code: "CONFLICT" });
+  expect((await rpc.status()).spotify).toMatchObject({
+    linked: true,
+    errorCode: null,
+    displayName: "Replacement",
+  });
+  expect(await spotifyRows()).toHaveLength(1);
+});
+
 test("T22-REFRESH a delayed stale 401 retries the current token without rotating it again", async () => {
   const { request, rpc, clock } = await linkedPlayer(true);
   const old = Promise.withResolvers<Response>();

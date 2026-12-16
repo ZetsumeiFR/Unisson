@@ -7,12 +7,22 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { createRouterClient } from "@orpc/server";
+import { createAuth } from "@unisson/auth";
+import { account } from "@unisson/db/schema/auth";
 import { providerLink } from "@unisson/db/schema/unisson";
 import { ServerEvent } from "@unisson/sync/protocol";
 import { eq } from "drizzle-orm";
-import { createSpotifyLimits } from "../providers/spotify-account";
+import { z } from "zod";
+import {
+  createSpotifyLimits,
+  createSpotifyTokenReader,
+  unlinkSpotify,
+} from "../providers/spotify-account";
 import { createSpotifyPlayer } from "../providers/spotify-player";
 import { spotifyRequest } from "../providers/spotify-request";
+import { appRouter } from "../routers/index";
+import { testContext } from "../testing/context";
 import { closeTestDb, createTestDb } from "../testing/db";
 import { startFakeSpotify } from "../testing/fake-spotify";
 import { liveRoom, play } from "../testing/live-room";
@@ -37,7 +47,7 @@ const revision = (input: unknown) => {
   const { playbackRev, currentItemId } = snapshot.playback;
   return { playbackRev, currentItemId };
 };
-const fixture = async (secondRoom = false) => {
+const fixture = async (secondRoom = false, longQueue = false) => {
   const network = globalThis.fetch;
   const room = await liveRoom(db);
   const { runtime, clock, host, jamId, overrides } = room;
@@ -59,6 +69,16 @@ const fixture = async (secondRoom = false) => {
     })
   );
   await host.queue.add({ jamId, source: { provider: "spotify", id: trackId } });
+  if (longQueue) {
+    await host.queue.add({
+      jamId,
+      source: { provider: "spotify", id: trackId },
+    });
+    await host.queue.add({
+      jamId,
+      source: { provider: "spotify", id: trackId },
+    });
+  }
   let otherId = jamId;
   if (secondRoom) {
     const other = await host.jam.create({ name: "Second room" });
@@ -88,8 +108,14 @@ const fixture = async (secondRoom = false) => {
     Object.assign(send, { preconnect: network.preconnect })
   );
   const reports: SpotifyReport[] = [];
-  const credentials = {
-    read: (id: string, _force?: boolean) => Promise.resolve(id),
+  const credentials: {
+    read: (
+      id: string,
+      force?: boolean,
+      rejected?: string
+    ) => Promise<string | null>;
+  } = {
+    read: (id) => Promise.resolve(id),
   };
   const limit = createSpotifyLimits(runtime.now);
   const start = () =>
@@ -97,7 +123,8 @@ const fixture = async (secondRoom = false) => {
       {
         baseUrl,
         limit,
-        getSpotifyAccessToken: (id, force) => credentials.read(id, force),
+        getSpotifyAccessToken: (id, force, rejected) =>
+          credentials.read(id, force, rejected),
       },
       (report) => reports.push(report)
     );
@@ -117,6 +144,7 @@ const fixture = async (secondRoom = false) => {
   };
   return {
     ...room,
+    network,
     otherId,
     follow,
     launch,
@@ -132,7 +160,10 @@ const fixture = async (secondRoom = false) => {
 };
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-const edit = async ({ host, jamId }: Fixture, op: "pause" | "seek") => {
+const edit = async (
+  { host, jamId }: Fixture,
+  op: "pause" | "seek" | "play"
+) => {
   const stream = await host.jam.subscribe({ jamId });
   const input = {
     jamId,
@@ -160,6 +191,333 @@ const playing = (id: string, position: number) =>
     progress_ms: position,
     item: { id },
   });
+
+const audio = async ({ network, baseUrl }: Fixture) => {
+  const response = await network(`${baseUrl}/v1/me/player`, {
+    headers: { Authorization: "Bearer host" },
+  });
+  return z.object({ is_playing: z.boolean() }).parse(await response.json())
+    .is_playing;
+};
+const starts = ({ calls, times }: Fixture, path: string) =>
+  times.filter(
+    (_, index) =>
+      new URL(calls[index]?.url ?? "").pathname === `/v1/me/player${path}`
+  );
+
+const earlyRead = async (lead: number, effect: number) => {
+  const room = await fixture();
+  const { host, jamId, clock, responses, calls, network, reports } = room;
+  await host.jam.command(play(jamId));
+  await edit(room, "pause");
+  const step = await room.follow();
+  await step(30_000 - lead);
+  const start = clock.now();
+  responses.set(
+    "/v1/me/player/play",
+    () => new Response(null, { status: 204 })
+  );
+  await edit(room, "play");
+  await step(0);
+  const playRequest = calls.find((request) => request.method === "PUT");
+  if (!playRequest) {
+    throw new Error("Missing delayed launch");
+  }
+  await step(lead - 100);
+  await edit(room, "pause");
+  await step(100);
+  await step(effect - lead);
+  await network(playRequest);
+  const landed = await audio(room);
+  await step(2250 - effect);
+  const running = await audio(room);
+  await step(2250);
+  await step(10_000 + lead - 100 - 4500);
+  return {
+    landed,
+    running,
+    atLimit: await audio(room),
+    polls: starts(room, "").map((t) => t - start),
+    measured: reports.filter((report) => report.measured !== undefined).length,
+  };
+};
+
+test("T22-VERIFY the 30000 pre-effect GET preserves launch verification at 31850", async () => {
+  const result = await earlyRead(400, 500);
+  expect(result.landed).toBe(true);
+  expect(result.running).toBe(false);
+  expect(result.polls).toEqual([400, 2250, 4500]);
+  expect(result.measured).toBe(result.polls.length);
+});
+
+const overlappingPause = async (
+  secondRoom: boolean,
+  backoffSeconds: number,
+  offset: number
+) => {
+  const room = await fixture(secondRoom);
+  const { clock, network, baseUrl, responses, otherId, reports } = room;
+  const start = clock.now();
+  const step = await room.launch();
+  await step(250);
+  const read = hold(room, "");
+  const pending = step(2000);
+  await read.started;
+  clock.advanceTo(start + 2250 + offset);
+  await edit(room, "pause");
+  if (secondRoom) {
+    await edit({ ...room, jamId: otherId }, "pause");
+  }
+  const sample = await network(`${baseUrl}/v1/me/player`, {
+    headers: { Authorization: "Bearer host" },
+  });
+  clock.advanceTo(start + 2450);
+  if (backoffSeconds) {
+    responses.set(
+      "/v1/me/player/pause",
+      () =>
+        new Response(null, {
+          status: 429,
+          headers: { "Retry-After": String(backoffSeconds) },
+        })
+    );
+  }
+  read.release(sample);
+  await pending;
+  responses.clear();
+  const measured = reports
+    .filter((r) => r.measured === start + 2350)
+    .map((r) => r.jamId);
+  const before = await audio(room);
+  if (backoffSeconds) {
+    await step(backoffSeconds * 1000 - 1);
+    await step(1);
+  }
+  await step(250);
+  return {
+    measured,
+    before,
+    after: await audio(room),
+    puts: starts(room, "/pause").map((t) => t - start),
+  };
+};
+
+test("T22-OBS a 429 pause keeps midpoint 2350 and retries at 7450", async () => {
+  const result = await overlappingPause(false, 5, 100);
+  expect(result.measured).toHaveLength(1);
+  expect(result.before).toBe(true);
+  expect(result.puts).toEqual([2450, 7450]);
+  expect(result.after).toBe(false);
+});
+
+const connectPlayer = async (room: Fixture, notify: boolean) => {
+  const { baseUrl, runtime, credentials, limit } = room;
+  const auth = createAuth(
+    {
+      BETTER_AUTH_URL: baseUrl,
+      CORS_ORIGIN: baseUrl,
+      BETTER_AUTH_SECRET: crypto.randomUUID(),
+      SPOTIFY_ENABLED: true,
+      SPOTIFY_CLIENT_ID: "demo",
+      SPOTIFY_CLIENT_SECRET: "test-only",
+      TRUSTED_PROXIES: "127.0.0.0/8",
+    },
+    db
+  );
+  const read = createSpotifyTokenReader(db, auth, true);
+  credentials.read = read;
+  const { providers } = createRouterClient(appRouter, {
+    context: {
+      ...testContext({
+        db,
+        userId: "host",
+        runtime: notify ? runtime : undefined,
+      }),
+      services: {
+        env: {
+          spotifyEnabled: true,
+          spotifyApiBaseUrl: baseUrl,
+          appleEnabled: false,
+          youtubeEnabled: false,
+        },
+        getSpotifyAccessToken: read,
+        spotifyLimit: limit,
+        unlinkSpotify: (id) => unlinkSpotify(db, id),
+      },
+    },
+  });
+  const link = async (id: string) => {
+    await db.insert(account).values({
+      id,
+      userId: "host",
+      providerId: "spotify",
+      accountId: id,
+      accessToken: id,
+      refreshToken: "test-refresh",
+    });
+    await providers.verifySpotify();
+  };
+  await link("host");
+  return { read, link, providers };
+};
+
+const replaceDuringRetry = async (
+  gap: number,
+  status: number,
+  notify = true
+) => {
+  const room = await fixture(true);
+  const { clock, responses, reports, jamId, otherId } = room;
+  const { read, link, providers } = await connectPlayer(room, notify);
+  const start = clock.now();
+  const step = await room.launch();
+  await step(250);
+  await step(2000);
+  await step(5000);
+  const held = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let rotations = 0;
+  responses.set("/api/token", () => {
+    rotations += 1;
+    return Response.json({
+      token_type: "Bearer",
+      access_token: "renewed-host",
+      expires_in: 3600,
+    });
+  });
+  responses.set("/v1/me/player", () => {
+    if (!rotations) {
+      return new Response(null, { status: 401 });
+    }
+    started.resolve();
+    return held.promise;
+  });
+  const pending = step(5000);
+  await started.promise;
+  clock.advanceTo(start + 12_350);
+  await providers.unlink({ provider: "spotify" });
+  clock.advanceTo(start + 12_350 + gap);
+  await link("replacement-host");
+  responses.clear();
+  clock.advanceTo(clock.now() + 1000);
+  held.resolve(new Response(null, { status }));
+  await pending;
+  await step(250);
+  await step(2250);
+  const members = [jamId, otherId].map(
+    (id) => reports.findLast((r) => r.jamId === id)?.sync
+  );
+  return {
+    rotations,
+    members,
+    status: (await providers.status()).spotify,
+    token: await read("host"),
+  };
+};
+
+test("T22-REFRESH/UNLINK the 21450 stale retry cannot remove the replacement verified at 20450", async () => {
+  const result = await replaceDuringRetry(8100, 401);
+  expect(result.rotations).toBe(1);
+  expect(result.token).toBe("replacement-host");
+  expect(result.status).toMatchObject({ linked: true, errorCode: null });
+  expect(result.members).toEqual(["syncing", "syncing"]);
+});
+
+const replaceListener = async (
+  gap: number,
+  kind: "rejoin" | "leave" | "end"
+) => {
+  const room = await fixture(kind !== "rejoin");
+  const { responses, host, jamId, otherId, clock } = room;
+  const start = clock.now();
+  if (kind === "rejoin") {
+    responses.set(
+      "/v1/me/player/play",
+      () => new Response(null, { status: 404 })
+    );
+    await host.jam.command(play(jamId));
+  }
+  const step = await room.follow();
+  responses.clear();
+  await step(gap);
+  if (kind === "rejoin") {
+    await host.jam.rejoin({ jamId });
+  } else {
+    await host.jam[kind]({ jamId: otherId });
+    await host.jam.command(play(jamId));
+  }
+  await step(0);
+  await step(250 - gap);
+  return starts(room, "/play").map((at) => at - start);
+};
+
+test("T22-SPACING a 404 and rejoin at 100 keep the last PUT deadline at 250", async () => {
+  expect(await replaceListener(100, "rejoin")).toEqual([0, 250]);
+});
+
+// Enumerate boundaries independently: effects crossing regular reads,
+// admissions crossing cooldowns, connection replacement crossing a retry,
+// and edits inside shared observations followed by different PUT outcomes.
+const launches = [200, 400, 900].flatMap((lead) =>
+  [1, 100, 750].map((lag) => ({ lead, effect: lead + lag }))
+);
+const admissions = (["rejoin", "leave", "end"] as const).flatMap((kind) =>
+  [0, 100, 249, 250].map((gap) => ({ kind, gap }))
+);
+const replacements = [true, false].flatMap((notify) =>
+  [1, 200].flatMap((gap) =>
+    [401, 403].map((status) => ({ notify, gap, status }))
+  )
+);
+const deliveries = [false, true].flatMap((shared) =>
+  [0, 1, 5].flatMap((backoff) =>
+    [1, 100, 199].map((offset) => ({ shared, backoff, offset }))
+  )
+);
+
+test.each(launches)(
+  "explorer pause lead=$lead effect=$effect",
+  async ({ lead, effect }) => {
+    const result = await earlyRead(lead, effect);
+    expect(result.landed).toBe(true);
+    expect(result.atLimit).toBe(false);
+    expect(result.measured).toBe(result.polls.length);
+  }
+);
+test.each(admissions)(
+  "explorer spacing $kind gap=$gap",
+  async ({ kind, gap }) => {
+    const puts = await replaceListener(gap, kind);
+    expect(puts).toHaveLength(2);
+    expect(puts).toEqual([0, 250]);
+  }
+);
+test.each(replacements)(
+  "explorer connection notify=$notify gap=$gap status=$status",
+  async ({ notify, gap, status }) => {
+    const result = await replaceDuringRetry(gap, status, notify);
+    expect(result.token).toBe("replacement-host");
+    expect(result.status).toMatchObject({ linked: true, errorCode: null });
+    expect(result.members).not.toContain("blocked");
+    expect(result.rotations).toBe(1);
+  }
+);
+test.each(deliveries)(
+  "explorer observation shared=$shared backoff=$backoff offset=$offset",
+  async ({ shared, backoff, offset }) => {
+    const result = await overlappingPause(shared, backoff, offset);
+    const expected = shared ? 2 : 1;
+    expect(result.measured).toHaveLength(expected);
+    expect(new Set(result.measured).size).toBe(expected);
+    expect(result.after).toBe(false);
+    for (const [i, at] of result.puts.entries()) {
+      const previous = result.puts[i - 1];
+      if (previous !== undefined) {
+        expect(at - previous).toBeGreaterThanOrEqual(250);
+      }
+    }
+  }
+);
 
 test.each([0, 100])(
   "T22-POLL overlapping jams share verification and every regular sample at %i ms RTT",
@@ -388,6 +746,29 @@ test("a deferred transport wakes at 250 ms without polling; end cancels verifica
   await host.jam.end({ jamId });
   await step(30_000);
   expect(calls).toHaveLength(3);
+  await stream.return?.();
+});
+
+test("empty player responses cannot reset ten minutes without an eligible device", async () => {
+  const room = await fixture(false, true);
+  const { host, jamId, launch, responses, calls, clock } = room;
+  const stream = await host.jam.subscribe({ jamId });
+  await stream.next();
+  responses.set("/v1/me/player/devices", () => Response.json({ devices: [] }));
+  const start = clock.now();
+  const step = await launch();
+  const advance = async (left: number): Promise<void> => {
+    if (left > 0) {
+      await step(10_000);
+      await advance(left - 1);
+    }
+  };
+  await advance(59);
+  const count = calls.length;
+  expect(starts(room, "/devices").at(-1)).toBe(start + 590_000);
+  await step(10_000);
+  await step(30_000);
+  expect(calls).toHaveLength(count);
   await stream.return?.();
 });
 

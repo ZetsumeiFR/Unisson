@@ -78,5 +78,8 @@ export const services: Services = {
   },
   getSpotifyAccessToken,
   spotifyLimit,
-  unlinkSpotify: (userId) => unlinkSpotify(db, userId),
+  unlinkSpotify: async (userId) => {
+    getSpotifyAccessToken.disconnect(userId);
+    await unlinkSpotify(db, userId);
+  },
 };

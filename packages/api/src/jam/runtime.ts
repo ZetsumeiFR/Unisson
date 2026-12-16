@@ -633,6 +633,8 @@ export const createJamRuntime = <Handle>({
     });
 
   return {
+    spotifyConnection: (userId: string, linked: boolean) =>
+      spotify?.connection(userId, linked),
     startSpotify: (
       access: SpotifyAccess,
       onReport?: (report: SpotifyReport) => void

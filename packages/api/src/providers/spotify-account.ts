@@ -1,8 +1,9 @@
 import { ORPCError } from "@orpc/server";
 import type { createAuth } from "@unisson/auth";
 import type { Database } from "@unisson/db";
-import { account } from "@unisson/db/schema/auth";
-import { and, desc, eq } from "drizzle-orm";
+import { account, user } from "@unisson/db/schema/auth";
+import { providerLink } from "@unisson/db/schema/unisson";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { providerMessages } from "./messages";
@@ -110,6 +111,118 @@ type Auth = ReturnType<typeof createAuth>;
 const spotifyAccountFilter = (userId: string) =>
   and(eq(account.providerId, "spotify"), eq(account.userId, userId));
 
+// PostgreSQL row versions protect even an unlink/relink that reuses the same
+// external ID. Never read or log encrypted credentials to identify a row.
+export const spotifyVersion = async (db: Database, userId: string) => {
+  const [version] = await db
+    .select({
+      link: providerLink.id,
+      linkVersion: sql<string>`${providerLink}.xmin::text`,
+      credential: account.id,
+      credentialVersion: sql<string | null>`${account}.xmin::text`,
+    })
+    .from(user)
+    .leftJoin(
+      providerLink,
+      and(
+        eq(providerLink.userId, user.id),
+        eq(providerLink.provider, "spotify")
+      )
+    )
+    .leftJoin(account, spotifyAccountFilter(userId))
+    .where(eq(user.id, userId))
+    .orderBy(desc(account.updatedAt))
+    .limit(1);
+  return version;
+};
+
+export class SupersededConnection extends ORPCError<"CONFLICT", undefined> {
+  constructor() {
+    super("CONFLICT");
+  }
+}
+
+type Version = Awaited<ReturnType<typeof spotifyVersion>>;
+type Verification = Awaited<ReturnType<typeof verifySpotify>>;
+
+export const saveSpotifyResult = async (
+  db: Database,
+  userId: string,
+  version: Version,
+  result: Verification | { errorCode: string },
+  signal?: AbortSignal
+) => {
+  signal?.throwIfAborted();
+  if (!version) {
+    throw new SupersededConnection();
+  }
+  const invalid = "status" in result && result.status === "error";
+  const values = invalid
+    ? { ...result, displayName: null, externalId: null }
+    : result;
+  await db.transaction(async (tx) => {
+    const [updated] = version.link
+      ? await tx
+          .update(providerLink)
+          .set(values)
+          .where(
+            and(
+              eq(providerLink.id, version.link),
+              eq(providerLink.userId, userId),
+              sql`xmin::text = ${version.linkVersion}`
+            )
+          )
+          .returning({ id: providerLink.id })
+      : await tx
+          .insert(providerLink)
+          .values({
+            id: crypto.randomUUID(),
+            userId,
+            provider: "spotify",
+            status: "error",
+            ...values,
+          })
+          .onConflictDoNothing()
+          .returning({ id: providerLink.id });
+    if (!updated) {
+      throw new SupersededConnection();
+    }
+    if (invalid && version.credential) {
+      const [removed] = await tx
+        .delete(account)
+        .where(
+          and(
+            spotifyAccountFilter(userId),
+            eq(account.id, version.credential),
+            sql`xmin::text = ${version.credentialVersion}`
+          )
+        )
+        .returning({ id: account.id });
+      if (!removed) {
+        throw new SupersededConnection();
+      }
+    }
+    signal?.throwIfAborted();
+  });
+};
+
+export const recordSpotifyFailure = (
+  db: Database,
+  userId: string,
+  version: Version,
+  errorCode: string,
+  signal: AbortSignal
+) => {
+  if (!version?.link) {
+    return;
+  }
+  const result =
+    errorCode === "SPOTIFY_TOKEN_INVALID"
+      ? ({ status: "error", errorCode } as const)
+      : { errorCode };
+  return saveSpotifyResult(db, userId, version, result, signal);
+};
+
 const spotifyAccounts = (db: Database, userId: string) =>
   db
     .select({ id: account.id })
@@ -163,7 +276,7 @@ export const createSpotifyTokenReader = (
     string,
     { force: boolean; request: Promise<string | null> }
   >();
-  return (userId: string, force = false, rejected?: string) => {
+  const token = (userId: string, force = false, rejected?: string) => {
     if (!enabled) {
       return Promise.resolve(null);
     }
@@ -193,6 +306,9 @@ export const createSpotifyTokenReader = (
     pending.set(userId, { force, request });
     return request;
   };
+  return Object.assign(token, {
+    disconnect: (id: string) => pending.delete(id),
+  });
 };
 
 // Spotify is playback-only, not a login method, so unlinking needs no fresh

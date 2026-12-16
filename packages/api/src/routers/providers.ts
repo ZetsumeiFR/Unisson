@@ -8,7 +8,11 @@ import { getServices } from "../context";
 import { protectedProcedure } from "../index";
 import { createAppleDeveloperToken } from "../providers/apple-token";
 import { providerMessages } from "../providers/messages";
-import { verifySpotify } from "../providers/spotify-account";
+import {
+  saveSpotifyResult,
+  spotifyVersion,
+  verifySpotify,
+} from "../providers/spotify-account";
 
 const requireApple = (context: Context) => {
   const { apple, env } = getServices(context);
@@ -93,34 +97,20 @@ export const providersRouter = {
       services.spotifyLimit?.(userId, response);
     guard();
     const token = await services.getSpotifyAccessToken(userId);
+    const version = await spotifyVersion(context.db, userId);
     const result = token
       ? await verifySpotify(token, services.env.spotifyApiBaseUrl, guard)
       : ({ status: "error", errorCode: "SPOTIFY_TOKEN_INVALID" } as const);
-    const values = {
-      externalId: null,
-      displayName: null,
-      ...result,
-    };
-    await context.db
-      .insert(providerLink)
-      .values({
-        id: crypto.randomUUID(),
-        userId,
-        provider: "spotify",
-        ...values,
-      })
-      .onConflictDoUpdate({
-        target: [providerLink.userId, providerLink.provider],
-        set: values,
-      });
+    await saveSpotifyResult(context.db, userId, version, result);
     if (result.status === "error") {
-      await services.unlinkSpotify(userId);
+      context.runtime.spotifyConnection(userId, false);
       const code = result.errorCode;
       throw new ORPCError("FORBIDDEN", {
         message: providerMessages[code],
         data: { code },
       });
     }
+    context.runtime.spotifyConnection(userId, true);
     return result;
   }),
 
@@ -139,6 +129,9 @@ export const providersRouter = {
             eq(providerLink.provider, input.provider)
           )
         );
+      if (input.provider === "spotify") {
+        context.runtime.spotifyConnection(userId, false);
+      }
       return { linked: false };
     }),
 };

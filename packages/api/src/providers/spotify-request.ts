@@ -1,10 +1,13 @@
 import { ORPCError } from "@orpc/server";
 import type { Database } from "@unisson/db";
-import { providerLink } from "@unisson/db/schema/unisson";
 import { RateLimited } from "@unisson/sync/adapter";
-import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { unlinkSpotify, verifySpotify } from "./spotify-account";
+import {
+  recordSpotifyFailure,
+  SupersededConnection,
+  spotifyVersion,
+  verifySpotify,
+} from "./spotify-account";
 import { NeedsDevice } from "./spotify-player";
 
 export interface SpotifyAccess {
@@ -42,6 +45,7 @@ export const spotifyRequest = (
   beforePut?: (device: string, at: number) => void
 ) => {
   const guard = (response?: Response) => {
+    signal.throwIfAborted();
     try {
       limit(userId, response);
     } catch (error) {
@@ -50,29 +54,6 @@ export const spotifyRequest = (
       }
       throw error;
     }
-  };
-  const block = async (errorCode: Reason | null): Promise<never> => {
-    const link = and(
-      eq(providerLink.userId, userId),
-      eq(providerLink.provider, "spotify")
-    );
-    if (errorCode === "SPOTIFY_TOKEN_INVALID") {
-      await db.transaction(async (tx) => {
-        await tx
-          .update(providerLink)
-          .set({
-            status: "error",
-            errorCode,
-            displayName: null,
-            externalId: null,
-          })
-          .where(link);
-        await unlinkSpotify(tx, userId);
-      });
-    } else if (errorCode) {
-      await db.update(providerLink).set({ errorCode }).where(link);
-    }
-    throw new SpotifyBlocked(errorCode);
   };
   // The dispatch gate may defer a refreshed PUT to a later decide() turn.
   // Do not grant a second refresh to that same credential on the next turn.
@@ -86,24 +67,58 @@ export const spotifyRequest = (
     deferredRetry = undefined;
     return retried;
   };
+  type Version = Awaited<ReturnType<typeof spotifyVersion>>;
+  const currentVersion = async (initial: Version) => {
+    signal.throwIfAborted();
+    const version = await spotifyVersion(db, userId);
+    if (
+      initial?.link !== version?.link ||
+      initial?.linkVersion !== version?.linkVersion ||
+      initial?.credential !== version?.credential
+    ) {
+      throw new SupersededConnection();
+    }
+    return version;
+  };
+  const credentials = async (rejected?: {
+    token: string;
+    version: Version;
+  }) => {
+    guard();
+    const initial = rejected
+      ? rejected.version
+      : await spotifyVersion(db, userId);
+    guard();
+    const token = await getSpotifyAccessToken(
+      userId,
+      !!rejected,
+      rejected?.token
+    );
+    signal.throwIfAborted();
+    if (!rejected) {
+      return { token, version: initial };
+    }
+    return { token, version: await currentVersion(initial) };
+  };
   const send = async (
     path: string,
     init?: RequestInit,
-    rejected?: string
+    rejected?: { token: string; version: Version }
   ): Promise<{
     response: Response;
     start: number;
     end: number;
   }> => {
-    signal.throwIfAborted();
-    guard();
-    const token = await getSpotifyAccessToken(
-      userId,
-      rejected !== undefined,
-      rejected
-    );
-    signal.throwIfAborted();
-    if (!token) {
+    const { token, version } = await credentials(rejected);
+    const block = async (errorCode: Reason | null): Promise<never> => {
+      if (errorCode) {
+        await recordSpotifyFailure(db, userId, version, errorCode, signal);
+      } else {
+        await currentVersion(version);
+      }
+      throw new SpotifyBlocked(errorCode);
+    };
+    if (token === null) {
       return block("SPOTIFY_TOKEN_INVALID");
     }
     const headers = new Headers(init?.headers);
@@ -121,12 +136,16 @@ export const spotifyRequest = (
       signal,
     });
     const end = now();
+    signal.throwIfAborted();
     switch (response.status) {
       case 401:
-        return retried
-          ? block("SPOTIFY_TOKEN_INVALID")
-          : send(path, init, token);
+        if (retried) {
+          return block("SPOTIFY_TOKEN_INVALID");
+        }
+        await currentVersion(version);
+        return send(path, init, { token, version });
       case 403: {
+        await currentVersion(version);
         if (
           premium.safeParse(await response.json().catch(() => null)).success
         ) {
@@ -136,8 +155,10 @@ export const spotifyRequest = (
         return block(result.errorCode);
       }
       case 404:
+        await currentVersion(version);
         throw new NeedsDevice();
       case 429:
+        await currentVersion(version);
         guard(response);
         break;
       default:
