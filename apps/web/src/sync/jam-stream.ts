@@ -40,6 +40,10 @@ export interface JamStreamHandle {
   readonly interrupt: () => void;
   /** Asks for a new snapshot at once. The view is out of date until it arrives. */
   readonly resubscribe: () => void;
+  /**
+   * Ends it for good: the subscription under way is dropped, the wait before
+   * the next one is cut short, and no other is ever opened.
+   */
   readonly stop: () => void;
 }
 
@@ -136,6 +140,11 @@ export const followJam = ({
   };
 
   const follow = async () => {
+    // `stop` cuts short both a subscription and the wait before the next:
+    // either way the loop comes back here, and goes no further.
+    if (stopped) {
+      return;
+    }
     const next = await subscribe();
     if (stopped) {
       return;

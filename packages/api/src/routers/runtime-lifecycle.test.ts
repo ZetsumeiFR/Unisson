@@ -224,3 +224,42 @@ test("A: same-session tabs cannot reuse the superseded stream ID", async () => {
   await a.return?.();
   await b.return?.();
 });
+
+test("A: a tab that lost the player follows again without taking it; only a plain subscription takes it back", async () => {
+  const { host, jamId, clock } = await liveRoom(db, false);
+  const snapshotOf = async (stream: AsyncIterator<unknown>) => {
+    const event = ServerEvent.parse((await stream.next()).value);
+    if (event.type !== "snapshot") {
+      throw new Error("Missing snapshot");
+    }
+    return event;
+  };
+  const report = { jamId, sync: "synced", observedAtMs: clock.now() } as const;
+  const a = await host.jam.subscribe({ jamId });
+  await a.next();
+  const b = await host.jam.subscribe({ jamId });
+  const winner = await snapshotOf(b);
+  expect((await a.next()).value).toMatchObject(lost);
+  await a.return?.();
+
+  // The displaced tab reconnects by itself, and says what it lost.
+  const again = await host.jam.subscribe({ jamId, leaseLost: true });
+  const follower = await snapshotOf(again);
+  expect(follower.binding).toBeNull();
+  expect((await again.next()).value).toMatchObject(lost);
+  await expect(
+    host.jam.report({ ...report, leaseId: follower.leaseId })
+  ).rejects.toMatchObject(forbidden);
+  await host.jam.report({ ...report, leaseId: winner.leaseId });
+
+  // Asked for by the member, a plain subscription is the newest again.
+  const back = await host.jam.subscribe({ jamId });
+  const taken = await snapshotOf(back);
+  await host.jam.report({ ...report, leaseId: taken.leaseId });
+  await expect(
+    host.jam.report({ ...report, leaseId: winner.leaseId })
+  ).rejects.toMatchObject(forbidden);
+  await again.return?.();
+  await b.return?.();
+  await back.return?.();
+});

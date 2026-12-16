@@ -16,13 +16,9 @@ import {
 } from "@/components/app-shell/provider-logo";
 import { INLINE_ERROR } from "@/components/jams/request";
 import { SERVICES } from "@/components/providers/services";
-import type { Catalogue, Viewer } from "@/components/room/viewer";
+import type { Viewer } from "@/components/room/viewer";
 import { scopeOf } from "@/components/room/viewer";
-import {
-  retryUnlessMoved,
-  useViewerChecks,
-  ViewerMoved,
-} from "@/components/room/viewer-checks";
+import { useViewerChecks, ViewerMoved } from "@/components/room/viewer-checks";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { orpc } from "@/utils/orpc";
 
@@ -33,30 +29,14 @@ import {
   statusOf,
   viewOf,
 } from "./search-body";
+import type { SearchPlan, SearchRequest } from "./search-plan";
+import { searchPlan, searchQuery, termOf } from "./search-plan";
 import type { FoundTrack } from "./search-result";
 
 /** A catalogue is asked once typing has paused this long. */
 const TYPING_PAUSE_MS = 300;
-/** How long a catalogue's answer to a query is shown again without asking. */
-const FRESH_MS = 60_000;
 
 const NO_RESULTS: readonly FoundTrack[] = [];
-
-/** Spotify and Apple Music are asked as the member types. */
-const AS_TYPED = { retry: retryUnlessMoved, staleTime: FRESH_MS } as const;
-/**
- * YouTube Music is asked when the member says so and at no other time, since
- * each search spends a daily quota: not on a return to the window, not after
- * a failure, and not twice for the same words.
- */
-const ON_DEMAND = {
-  refetchOnMount: false,
-  refetchOnReconnect: false,
-  refetchOnWindowFocus: false,
-  retry: false,
-  retryOnMount: false,
-  staleTime: Number.POSITIVE_INFINITY,
-} as const;
 
 interface SearchFooterProps {
   /** The service searched. */
@@ -94,9 +74,9 @@ const SearchOnHold = () => (
 );
 
 interface TrackSearchProps {
-  /** The member's catalogue: the one searched. */
-  readonly catalogue: Catalogue;
   readonly jamId: string;
+  /** The member's catalogue, and when it is asked. */
+  readonly plan: SearchPlan;
 }
 
 /**
@@ -104,61 +84,41 @@ interface TrackSearchProps {
  * search. Spotify and Apple Music are searched as the member types; YouTube
  * Music only when asked, since each search there spends a daily quota.
  */
-const TrackSearch = ({ catalogue, jamId }: TrackSearchProps) => {
-  const { provider } = catalogue;
-  const checks = useViewerChecks();
+const TrackSearch = ({ jamId, plan }: TrackSearchProps) => {
+  const { provider } = plan.catalogue;
+  const { guard, moved } = useViewerChecks();
   const [draft, setDraft] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [notice, setNotice] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const onDemand = provider === "youtube_music";
+  const onDemand = plan.mode === "on-demand";
   const typed = draft.trim();
   const paused = useDebouncedValue(typed, TYPING_PAUSE_MS);
-  const term = onDemand ? submitted : paused;
-  const input = { jamId, q: term };
-  const search = useQuery(
-    orpc.catalog.search.queryOptions({
-      enabled: term !== "",
-      input,
-      meta: INLINE_ERROR,
-      queryFn: async ({ signal }) => {
-        // The server searches the service the member is on when the request
-        // arrives. This search exists only while the jam's stream holds the
-        // member on the one searched here, and the stream says at once when
-        // another device moves them: that is what keeps words typed for
-        // another service from spending YouTube Music's quota.
-        const found = await checks.guard(
-          orpc.catalog.search.call(input, { signal })
-        );
-        // An answer names its service: one read for another is not kept.
-        if (found.some((track) => track.provider !== provider)) {
-          throw checks.moved();
-        }
-        // It does not name its storefront, and neither does the stream.
-        if (catalogue.storefront) {
-          await checks.confirmStorefront();
-        }
-        return found;
-      },
-      // An answer is kept under the catalogue it was asked of.
-      queryKey: [
-        ...orpc.catalog.search.queryKey({ input }),
-        scopeOf(catalogue),
-      ],
-      ...(onDemand ? ON_DEMAND : AS_TYPED),
-    })
+  const term = termOf(plan.mode, { paused, submitted });
+  const ask = useCallback(
+    (request: SearchRequest, signal: AbortSignal) =>
+      guard(orpc.catalog.search.call(request, { signal })),
+    [guard]
   );
+  const search = useQuery({
+    ...searchQuery({ ask, jamId, moved, plan, term }),
+    meta: INLINE_ERROR,
+  });
   const { refetch } = search;
   // A search that found the member moved has not failed: the room is reading
   // them again, and the search starts over.
   const isFailed = search.isError && !(search.error instanceof ViewerMoved);
   const results = search.data;
   // The field takes the focus when a search starts over, as when the dialog
-  // opens. A frame later: the dialog first notes where the focus was, to give
-  // it back on closing.
+  // opens. Two frames later: when the field that had the focus goes, the
+  // dialog moves the focus to its popup, at once and again on the next frame.
+  // On opening, the dialog has by then noted where the focus was, to give it
+  // back on closing.
   useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      inputRef.current?.focus();
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -249,25 +209,25 @@ export const TrackSearchDialog = ({
   onOpenChangeComplete,
   open,
   viewer,
-}: TrackSearchDialogProps) => (
-  <CommandDialog
-    className="sm:max-w-lg"
-    description="Cherche un morceau dans ton catalogue, puis ajoute-le à la file d'attente."
-    onOpenChange={onOpenChange}
-    onOpenChangeComplete={onOpenChangeComplete}
-    open={open}
-    title="Ajouter un morceau"
-  >
-    {/* Keyed by catalogue: nothing typed or found for one outlives a change
-        of service. */}
-    {viewer?.canAdd && viewer.catalogue ? (
-      <TrackSearch
-        catalogue={viewer.catalogue}
-        jamId={jamId}
-        key={scopeOf(viewer.catalogue)}
-      />
-    ) : (
-      <SearchOnHold />
-    )}
-  </CommandDialog>
-);
+}: TrackSearchDialogProps) => {
+  const plan = searchPlan(viewer);
+
+  return (
+    <CommandDialog
+      className="sm:max-w-lg"
+      description="Cherche un morceau dans ton catalogue, puis ajoute-le à la file d'attente."
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={onOpenChangeComplete}
+      open={open}
+      title="Ajouter un morceau"
+    >
+      {/* Keyed by catalogue: nothing typed or found for one outlives a change
+          of service. */}
+      {plan ? (
+        <TrackSearch jamId={jamId} key={scopeOf(plan.catalogue)} plan={plan} />
+      ) : (
+        <SearchOnHold />
+      )}
+    </CommandDialog>
+  );
+};

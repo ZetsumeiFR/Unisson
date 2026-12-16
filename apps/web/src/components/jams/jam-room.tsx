@@ -221,7 +221,7 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       {stream.status === "reconnecting" && !isLeaving ? (
         <StreamLost onRetry={stream.resubscribe} stale={view !== undefined} />
       ) : null}
-      {view?.leaseLost ? <LeaseLost onTakeOver={stream.resubscribe} /> : null}
+      {view?.leaseLost ? <LeaseLost onTakeOver={stream.takeOver} /> : null}
       {viewer && !viewer.catalogue ? (
         <SpectatorNotice jamId={jamId} onRefused={recheck} />
       ) : null}
@@ -229,12 +229,13 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
         <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
           <NowPlaying
             jamId={jamId}
+            later={stream.later}
             onRefused={recheck}
             serverNow={serverNow}
             view={view}
             viewer={viewer}
           />
-          <ViewerChecksProvider onMoved={recheck} viewer={viewer}>
+          <ViewerChecksProvider onMoved={recheck}>
             <QueuePanel jamId={jamId} queue={view?.queue} viewer={viewer} />
           </ViewerChecksProvider>
         </div>

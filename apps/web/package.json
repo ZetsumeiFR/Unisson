@@ -12,7 +12,8 @@
     "env:generate": "varlock codegen",
     "serve": "vite preview",
     "start": "vite",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "bun test"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

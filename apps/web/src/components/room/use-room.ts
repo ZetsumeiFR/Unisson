@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 
 import {
   hasCode,
@@ -81,19 +81,17 @@ export const useRoom = (jamId: string) => {
     [readJam, router]
   );
   const stream = useJamStream({ isClosed, jamId, scope });
-  const { resubscribe, status, view } = stream;
+  const { doubt, doubted, status, view } = stream;
 
-  // How many readings are under way since a refusal cast doubt on the viewer.
-  const [rechecks, setRechecks] = useState(0);
-  const recheck = useCallback(async () => {
-    setRechecks((running) => running + 1);
-    try {
-      resubscribe();
-      await readLinks();
-    } finally {
-      setRechecks((running) => running - 1);
-    }
-  }, [readLinks, resubscribe]);
+  // A refusal means the room showed something the server no longer grants.
+  // Nothing is offered again until the stream speaks, which it does by itself
+  // when a host or a player changes; the member's links, which it does not
+  // carry, are read again. No other stream is asked for: the newest stream of
+  // a member takes their player from the tab that holds it.
+  const recheck = useCallback(() => {
+    doubt();
+    readLinks();
+  }, [doubt, readLinks]);
 
   const me = view?.members.find((member) => member.id === room?.member.id);
   const viewer =
@@ -102,7 +100,7 @@ export const useRoom = (jamId: string) => {
           {
             hostMemberId: view.hostMemberId,
             leaseLost: view.leaseLost,
-            live: status === "live" && rechecks === 0,
+            live: status === "live" && !doubted,
             member: me,
           },
           linked

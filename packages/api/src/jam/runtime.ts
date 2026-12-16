@@ -861,9 +861,12 @@ export const createJamRuntime = <Handle>({
       jamId: string,
       userId: string,
       sessionId: string,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      lostRooms?: Set<string>
     ) =>
-      sessionTurn(sessionId, () => subscribe(jamId, userId, sessionId, signal)),
+      sessionTurn(sessionId, () =>
+        subscribe(jamId, userId, sessionId, signal, lostRooms)
+      ),
     revokeSession: (sessionId: string) =>
       sessionTurn(sessionId, () => revokeSession(sessionId)),
     observeSpotify,

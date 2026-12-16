@@ -110,8 +110,12 @@ const PlayerIdle = ({ hasTracks, onPlay, viewer }: PlayerIdleProps) => {
   );
 };
 
+/** Runs an action after a pause, unless this tab stops holding the player first. */
+type Later = (ms: number, action: () => void) => () => void;
+
 interface PlayerTrackProps {
   readonly entry: QueueEntry;
+  readonly later: Later;
   readonly onNext: () => void;
   readonly onSeek: (
     positionMs: number,
@@ -132,6 +136,7 @@ interface PlayerTrackProps {
  */
 const PlayerTrack = ({
   entry,
+  later,
   onNext,
   onSeek,
   onToggle,
@@ -183,6 +188,7 @@ const PlayerTrack = ({
             />
             <SeekTrack
               disabled={!viewer.canControl}
+              later={later}
               onSeek={onSeek}
               playback={playback}
               serverNow={serverNow}
@@ -200,6 +206,7 @@ interface LivePlayerProps {
   /** Whether the focus was last seen inside the player. */
   readonly focusWithinRef: RefObject<boolean>;
   readonly jamId: string;
+  readonly later: Later;
   readonly onRefused: () => void;
   readonly serverNow: () => number;
   readonly titleRef: RefObject<HTMLHeadingElement | null>;
@@ -210,6 +217,7 @@ interface LivePlayerProps {
 const LivePlayer = ({
   focusWithinRef,
   jamId,
+  later,
   onRefused,
   serverNow,
   titleRef,
@@ -258,6 +266,7 @@ const LivePlayer = ({
   return (
     <PlayerTrack
       entry={queue.current}
+      later={later}
       onNext={handleNext}
       onSeek={seek}
       onToggle={handleToggle}
@@ -314,6 +323,11 @@ const PlayerFrame = ({
 
 export interface NowPlayingProps {
   readonly jamId: string;
+  /**
+   * Defers a command the host is still shaping (a seek, while the slider
+   * moves). The jam's stream cancels it if this tab loses the player.
+   */
+  readonly later: Later;
   /** Called when the server refuses a command to this member. */
   readonly onRefused: () => void;
   /** The server's time, now, as this device reads it. */
@@ -331,6 +345,7 @@ export interface NowPlayingProps {
  */
 export const NowPlaying = ({
   jamId,
+  later,
   onRefused,
   serverNow,
   view,
@@ -349,6 +364,7 @@ export const NowPlaying = ({
         <LivePlayer
           focusWithinRef={focusWithinRef}
           jamId={jamId}
+          later={later}
           onRefused={onRefused}
           serverNow={serverNow}
           titleRef={titleRef}

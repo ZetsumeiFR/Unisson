@@ -40,14 +40,23 @@ export const clockRouter = {
 
 export const jamRouter = {
   subscribe: protectedProcedure
-    .input(byId)
+    .input(
+      byId.extend({
+        // Sent by a client whose earlier stream of this jam lost the member's
+        // player to a newer one. A stream is otherwise admitted as the newest
+        // and takes the player: this one follows without competing for it,
+        // so that only a subscription the member asked for takes it back.
+        leaseLost: z.literal(true).optional(),
+      })
+    )
     .output(eventIterator(ServerEvent))
     .handler(({ context, input, signal }) =>
       context.runtime.subscribe(
         input.jamId,
         context.session.user.id,
         context.session.session.id,
-        signal
+        signal,
+        input.leaseLost ? new Set([input.jamId]) : undefined
       )
     ),
   command: protectedProcedure

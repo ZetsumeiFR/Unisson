@@ -36,7 +36,10 @@ const removeFailure = (error: unknown): string => {
 };
 
 export interface RemoveTrackProps {
-  /** The row stops answering while the server confirms the host. */
+  /**
+   * The row stops answering while the server confirms the host, and so does
+   * a confirmation already open: it stays, and removes nothing until then.
+   */
   readonly disabled: boolean;
   /** Takes focus after a removal, when the row and its button are gone. */
   readonly focusAfterRef: RefObject<HTMLElement | null>;
@@ -135,7 +138,7 @@ export const RemoveTrack = ({
             <span className="truncate">Annuler</span>
           </AlertDialogCancel>
           <AlertDialogAction
-            disabled={isPending}
+            disabled={disabled || isPending}
             onClick={handleConfirm}
             type="button"
             variant="destructive"

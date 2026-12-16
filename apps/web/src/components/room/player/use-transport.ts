@@ -16,8 +16,10 @@ export const expectOf = ({
 }: PlaybackState): Expect => ({ currentItemId, playbackRev });
 
 const commandFailure = (error: unknown): string => {
+  // The host role went to another member, or the member's player to another
+  // of their tabs or devices: the room says which as the stream tells it.
   if (hasCode(error, "FORBIDDEN")) {
-    return "Seul l'hôte contrôle la lecture.";
+    return "Tu ne contrôles plus la lecture d'ici.";
   }
   if (hasCode(error, "CONFLICT")) {
     return "La lecture a changé entre-temps. Réessaie.";
@@ -35,7 +37,10 @@ export interface TransportParams {
   readonly jamId: string;
   /** Names the stream the command is sent beside. */
   readonly leaseId: string | undefined;
-  /** Called when the server refuses a command to this member. */
+  /**
+   * Called when the server refuses a command to this member. It must not ask
+   * for another stream: the newest stream of a member takes their player.
+   */
   readonly onRefused: () => void;
   readonly playback: PlaybackState;
 }

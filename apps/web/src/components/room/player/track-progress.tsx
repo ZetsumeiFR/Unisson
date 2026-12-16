@@ -70,6 +70,11 @@ interface Target {
 interface SeekTrackProps extends TimelineProps {
   /** The slider stays and stops answering while the server confirms the host. */
   readonly disabled: boolean;
+  /**
+   * Runs an action after a pause, unless this tab stops holding the member's
+   * player before then. Returns what cancels it.
+   */
+  readonly later: (ms: number, action: () => void) => () => void;
   /** Sends the seek; `onFailure` is called if the server does not take it. */
   readonly onSeek: (
     positionMs: number,
@@ -84,6 +89,7 @@ interface SeekTrackProps extends TimelineProps {
  */
 export const SeekTrack = ({
   disabled,
+  later,
   onSeek,
   playback,
   serverNow,
@@ -98,17 +104,24 @@ export const SeekTrack = ({
     target?.expect.playbackRev === playback.playbackRev ? target : null;
   // While the thumb is held, the time beside it reads where it would seek to.
   const positionMs = held?.positionMs ?? followedMs;
-  const pause = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(
-    () => () => {
-      clearTimeout(pause.current);
-    },
-    []
-  );
-
+  // The seek that waits for the slider to rest.
+  const pending = useRef<(() => void) | undefined>(undefined);
+  const giveUp = useCallback(() => {
+    pending.current?.();
+    pending.current = undefined;
+  }, []);
   const release = useCallback(() => {
     setTarget(null);
   }, []);
+  useEffect(() => giveUp, [giveUp]);
+  // A slider that stops answering sends nothing it was about to: the player
+  // or the host role went elsewhere, and the thumb goes back to following.
+  useEffect(() => {
+    if (disabled) {
+      giveUp();
+      release();
+    }
+  }, [disabled, giveUp, release]);
   const targetOf = useCallback(
     (value: number | readonly number[]): Target => {
       const seconds = typeof value === "number" ? value : (value[0] ?? 0);
@@ -132,12 +145,13 @@ export const SeekTrack = ({
     (value: number | readonly number[]) => {
       const seek = targetOf(value);
       setTarget(seek);
-      clearTimeout(pause.current);
-      pause.current = setTimeout(() => {
+      giveUp();
+      pending.current = later(SEEK_PAUSE_MS, () => {
+        pending.current = undefined;
         onSeek(seek.positionMs, seek.expect, release);
-      }, SEEK_PAUSE_MS);
+      });
     },
-    [onSeek, release, targetOf]
+    [giveUp, later, onSeek, release, targetOf]
   );
 
   return (
