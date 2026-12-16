@@ -8,7 +8,13 @@
   <body>
     <main>
       <h1>Unisson Bridge</h1>
-      <p id="status">En attente du bridge…</p>
+      <section aria-live="polite">
+        <p>Unisson : <strong id="unisson">En attente</strong></p>
+        <p>YTMDesktop : <strong id="ytmd">En attente</strong></p>
+        <p id="status">Démarrage…</p>
+      </section>
+      <button disabled id="pair" type="button">Appairer…</button>
+      <button disabled id="unlink" type="button">Délier</button>
     </main>
     <script src="/src/main.ts" type="module"></script>
   </body>

@@ -16,10 +16,12 @@
     "@orpc/client": "catalog:",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-http": "^2.10.0",
+    "@tauri-apps/plugin-opener": "^2.5.0",
     "@tauri-apps/plugin-store": "^2.5.1",
     "@unisson/api": "workspace:*",
     "@unisson/sync": "workspace:*",
-    "socket.io-client": "^4.8.4"
+    "socket.io-client": "^4.8.4",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",

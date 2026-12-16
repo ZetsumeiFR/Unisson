@@ -1,11 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal permissions of the bridge webviews: events, store and the local agent",
+  "description": "Bridge webview events and local companion",
   "windows": ["main", "status"],
   "permissions": [
     "core:default",
-    "store:default",
     {
       "identifier": "http:default",
       "allow": [

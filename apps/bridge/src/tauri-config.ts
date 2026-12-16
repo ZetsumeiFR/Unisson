@@ -109,6 +109,17 @@ export const buildTauriConfigOverride = (serverUrl: string) => {
               },
             ],
           },
+          {
+            identifier: "pairing-browser",
+            windows: ["main"],
+            permissions: [
+              {
+                identifier: "opener:allow-open-url",
+                allow: [{ url: `${origin}/appairage*` }],
+              },
+            ],
+          },
+          "session",
         ],
       },
     },
