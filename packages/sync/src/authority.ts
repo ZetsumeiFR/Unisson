@@ -70,6 +70,7 @@ export interface PresenceChange {
   readonly openStreams: number;
   readonly serverObservedAtMs?: number;
   readonly sync?: Member["sync"];
+  readonly syncReason?: Member["syncReason"];
 }
 export type TimerFired = Readonly<{ op: "timer"; fence: string }>;
 export type Effect =
@@ -112,7 +113,16 @@ const presence = (
       );
     }
   }
-  const updated = { ...member, openStreams, activeUntilMs, sync, follow };
+  const syncReason =
+    change.syncReason === undefined ? member.syncReason : change.syncReason;
+  const updated = {
+    ...member,
+    openStreams,
+    activeUntilMs,
+    sync,
+    follow,
+    syncReason,
+  };
   return {
     ...room,
     members: room.members.map((m) => (m === member ? updated : m)),

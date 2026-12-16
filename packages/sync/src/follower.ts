@@ -11,6 +11,8 @@ import { positionAt } from "./playback";
 import type { Binding, Member } from "./protocol";
 
 export interface FollowerTarget {
+  /** Process a transport revision without racing an outstanding player read. */
+  readonly awaitingObservation?: boolean;
   readonly binding: Binding | null;
   readonly clock: ClockEstimate;
   readonly playback: PlaybackState;
@@ -371,6 +373,8 @@ export type FollowerMemory = Readonly<
 >;
 interface Decision {
   readonly actions: readonly ProviderCommand[];
+  /** Accepted evidence without the proposed command, for a rejected dispatch. */
+  readonly beforeCommand?: FollowerMemory;
   readonly memory: FollowerMemory;
   readonly sync: Sync;
   /** Local monotonic deadline. Re-evaluate deferred transport with []; if
@@ -835,6 +839,7 @@ const dispatch = (
 ) => {
   const { state: s, now } = ctx;
   const { label, want } = goal;
+  const beforeCommand = { ...s, side: { ...s.side } };
   if (changed) {
     s.applied = want;
     if (intent === "play") {
@@ -850,7 +855,7 @@ const dispatch = (
     s.corrections = [...s.corrections, now];
   }
   const command = issue(ctx, intent);
-  return result(ctx, label ?? "settling", [command]);
+  return { ...result(ctx, label ?? "settling", [command]), beforeCommand };
 };
 
 const apply = (
@@ -871,7 +876,7 @@ const apply = (
     return result(ctx, label ?? s.sync);
   }
   const available = s.lastCommand + caps.minCommandIntervalMs;
-  if (batch.blind || now < available) {
+  if (batch.blind || ctx.input.awaitingObservation || now < available) {
     const retry =
       available > now
         ? available

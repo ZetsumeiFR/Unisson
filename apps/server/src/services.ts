@@ -2,6 +2,7 @@ import type { Services } from "@unisson/api/context";
 import { createJamRuntime } from "@unisson/api/jam/runtime";
 import { createResolver } from "@unisson/api/jam/track-resolver";
 import {
+  createSpotifyLimits,
   createSpotifyTokenReader,
   unlinkSpotify,
 } from "@unisson/api/providers/spotify-account";
@@ -31,6 +32,7 @@ export const auth = createAuth(
     CORS_ORIGIN: ENV.CORS_ORIGIN,
     SPOTIFY_CLIENT_ID: ENV.SPOTIFY_CLIENT_ID,
     SPOTIFY_CLIENT_SECRET: ENV.SPOTIFY_CLIENT_SECRET,
+    SPOTIFY_ACCOUNTS_BASE_URL: ENV.SPOTIFY_ACCOUNTS_BASE_URL,
     SPOTIFY_ENABLED: ENV.SPOTIFY_ENABLED,
     TRUSTED_PROXIES: ENV.TRUSTED_PROXIES,
   },
@@ -44,6 +46,17 @@ const getSpotifyAccessToken = createSpotifyTokenReader(
   auth,
   ENV.SPOTIFY_ENABLED
 );
+const spotifyLimit = createSpotifyLimits(runtime.now);
+if (ENV.SPOTIFY_ENABLED) {
+  runtime.startSpotify(
+    {
+      baseUrl: ENV.SPOTIFY_API_BASE_URL,
+      getSpotifyAccessToken,
+      limit: spotifyLimit,
+    },
+    (report) => console.info("jam.report", JSON.stringify(report))
+  );
+}
 
 export const services: Services = {
   apple:
@@ -65,5 +78,9 @@ export const services: Services = {
     spotifyApiBaseUrl: ENV.SPOTIFY_API_BASE_URL,
   },
   getSpotifyAccessToken,
-  unlinkSpotify: (userId) => unlinkSpotify(db, userId),
+  spotifyLimit,
+  unlinkSpotify: async (userId) => {
+    getSpotifyAccessToken.disconnect(userId);
+    await unlinkSpotify(db, userId);
+  },
 };

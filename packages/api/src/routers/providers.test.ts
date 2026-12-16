@@ -11,14 +11,17 @@ import { RPCHandler } from "@orpc/server/fetch";
 import { createAuth } from "@unisson/auth";
 import { account, session as sessionTable } from "@unisson/db/schema/auth";
 import { providerLink } from "@unisson/db/schema/unisson";
+import { FakeClock } from "@unisson/sync/testing";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { providerMessages } from "../providers/messages";
 import {
+  createSpotifyLimits,
   createSpotifyTokenReader,
   unlinkSpotify,
 } from "../providers/spotify-account";
+import { spotifyRequest } from "../providers/spotify-request";
 import { testContext } from "../testing/context";
 import { closeTestDb, createTestDb, truncateAll } from "../testing/db";
 import { appRouter } from "./index";
@@ -159,6 +162,163 @@ const insertAccount = async (userId: string) => {
 
 const spotifyRows = () =>
   db.select().from(account).where(eq(account.providerId, "spotify"));
+
+const linkedPlayer = async (refresh: boolean) => {
+  const { userId } = await signUp();
+  await insertAccount(userId);
+  if (refresh) {
+    await db
+      .update(account)
+      .set({ refreshToken: "test-refresh" })
+      .where(eq(account.id, "local-id"));
+  }
+  const rpc = client(true, userId).providers;
+  mockFetch(() => Response.json(profile));
+  await rpc.verifySpotify();
+  const clock = FakeClock();
+  const getSpotifyAccessToken = createSpotifyTokenReader(db, auth, true);
+  const request = spotifyRequest(
+    db,
+    userId,
+    {
+      baseUrl: api,
+      limit: createSpotifyLimits(clock.now),
+      getSpotifyAccessToken,
+    },
+    clock.now,
+    new AbortController().signal
+  );
+  return { request, clock, rpc, userId, getSpotifyAccessToken };
+};
+
+test.each(["missing", "invalid_grant"])(
+  "T22-UNLINK %s refresh credential changes provider status to needs relink",
+  async (failure) => {
+    const { request, clock, rpc } = await linkedPlayer(failure !== "missing");
+    const calls = mockFetch((req) => {
+      clock.advanceTo(clock.now() + 100);
+      if (new URL(req.url).pathname === "/api/token") {
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      return new Response(null, { status: 401 });
+    });
+    await expect(request("")).rejects.toMatchObject({
+      reason: "SPOTIFY_TOKEN_INVALID",
+    });
+    expect(calls).toHaveLength(failure === "missing" ? 1 : 2);
+    expect((await rpc.status()).spotify).toMatchObject({
+      enabled: true,
+      linked: false,
+      status: "error",
+      errorCode: "SPOTIFY_TOKEN_INVALID",
+      displayName: null,
+    });
+    expect(await spotifyRows()).toHaveLength(0);
+    expect(await db.select().from(account)).toMatchObject([
+      { providerId: "credential" },
+    ]);
+  }
+);
+
+const rotated = () =>
+  Response.json({
+    access_token: "rotated-access",
+    expires_in: 3600,
+    token_type: "Bearer",
+  });
+
+test("T22-REFRESH/UNLINK an obsolete profile denial cannot unlink a newly verified account", async () => {
+  const { rpc, clock, userId } = await linkedPlayer(false);
+  const held = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  mockFetch(() => {
+    started.resolve();
+    return held.promise;
+  });
+  const pending = rpc.verifySpotify();
+  await started.promise;
+  clock.advanceTo(100);
+  await rpc.unlink({ provider: "spotify" });
+  await insertAccount(userId);
+  mockFetch(() => Response.json({ ...profile, display_name: "Replacement" }));
+  await rpc.verifySpotify();
+  clock.advanceTo(200);
+  held.resolve(new Response(null, { status: 401 }));
+  await expect(pending).rejects.toMatchObject({ code: "CONFLICT" });
+  expect((await rpc.status()).spotify).toMatchObject({
+    linked: true,
+    errorCode: null,
+    displayName: "Replacement",
+  });
+  expect(await spotifyRows()).toHaveLength(1);
+});
+
+test("T22-REFRESH a delayed stale 401 retries the current token without rotating it again", async () => {
+  const { request, rpc, clock } = await linkedPlayer(true);
+  const old = Promise.withResolvers<Response>();
+  const sent = Promise.withResolvers<void>();
+  let rotations = 0;
+  const calls = mockFetch((req) => {
+    if (new URL(req.url).pathname === "/api/token") {
+      rotations += 1;
+      return rotations === 1 ? rotated() : new Response(null, { status: 503 });
+    }
+    if (req.headers.get("authorization") === "Bearer rotated-access") {
+      return new Response(null, { status: 204 });
+    }
+    if (calls.length === 1) {
+      sent.resolve();
+      return old.promise;
+    }
+    return new Response(null, { status: 401 });
+  });
+  const late = request("");
+  await sent.promise;
+  clock.advanceTo(100);
+  expect((await request("")).response.status).toBe(204);
+  clock.advanceTo(200);
+  old.resolve(new Response(null, { status: 401 }));
+  expect((await late).response.status).toBe(204);
+  expect(rotations).toBe(1);
+  expect(calls.at(-1)?.headers.get("authorization")).toBe(
+    "Bearer rotated-access"
+  );
+  expect((await rpc.status()).spotify.linked).toBe(true);
+});
+
+test("T22-REFRESH an ordinary poll during forced refresh joins the existing flight", async () => {
+  const { request, clock, getSpotifyAccessToken, userId } =
+    await linkedPlayer(true);
+  const started = Promise.withResolvers<void>();
+  const refresh = Promise.withResolvers<Response>();
+  const calls = mockFetch((req) => {
+    if (new URL(req.url).pathname === "/api/token") {
+      started.resolve();
+      return refresh.promise;
+    }
+    const fresh = req.headers.get("authorization") === "Bearer rotated-access";
+    return new Response(null, { status: fresh ? 204 : 401 });
+  });
+  const first = request("");
+  await started.promise;
+  clock.advanceTo(100);
+  const second = request("");
+  expect(getSpotifyAccessToken(userId)).toBe(
+    getSpotifyAccessToken(userId, true)
+  );
+  clock.advanceTo(200);
+  refresh.resolve(rotated());
+  const results = await Promise.all([first, second]);
+  expect(results.map(({ response }) => response.status)).toEqual([204, 204]);
+  expect(
+    calls.filter(
+      (req) => req.headers.get("authorization") === "Bearer inserted-token"
+    )
+  ).toHaveLength(1);
+  expect(
+    calls.filter((req) => new URL(req.url).pathname === "/api/token")
+  ).toHaveLength(1);
+});
 
 test("public flags and authenticated provider procedures", async () => {
   const rpc = client(false);
@@ -436,6 +596,30 @@ test("429 exposes Retry-After in milliseconds and preserves the verified link", 
   expect((await client(true, userId).providers.status()).spotify.status).toBe(
     "linked"
   );
+});
+
+test("player 401 forces a single shared refresh before token expiry", async () => {
+  const { userId } = await signUp();
+  await insertAccount(userId);
+  await db
+    .update(account)
+    .set({ refreshToken: "test-refresh" })
+    .where(eq(account.id, "local-id"));
+  const calls = mockFetch(() =>
+    Response.json({
+      access_token: "after-refresh",
+      expires_in: 3600,
+      token_type: "Bearer",
+    })
+  );
+  const read = createSpotifyTokenReader(db, auth, true);
+  expect(await read(userId)).toBe("inserted-token");
+  expect(await Promise.all([read(userId, true), read(userId, true)])).toEqual([
+    "after-refresh",
+    "after-refresh",
+  ]);
+  expect(await read(userId)).toBe("after-refresh");
+  expect(calls).toHaveLength(1);
 });
 
 test("three transient refresh failures share one retry sequence per user", async () => {

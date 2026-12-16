@@ -30,7 +30,7 @@ const itemView = ({
   match,
 });
 
-const view = async (db: Database, jamId: string, userId: string) => {
+export const view = async (db: Database, jamId: string, userId: string) => {
   const { current, upcoming, version } = await listQueue(db, jamId, userId);
   const queue = MemberQueue.parse({
     current: current && itemView(current),

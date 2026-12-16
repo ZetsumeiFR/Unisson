@@ -13,6 +13,7 @@ export interface Services {
     spotifyApiBaseUrl: string;
   };
   getSpotifyAccessToken: (userId: string) => Promise<string | null>;
+  spotifyLimit?: (userId: string, response?: Response, retry?: number) => void;
   unlinkSpotify: (userId: string) => Promise<void>;
 }
 

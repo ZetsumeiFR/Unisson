@@ -8,7 +8,13 @@ import { getServices } from "../context";
 import { protectedProcedure } from "../index";
 import { createAppleDeveloperToken } from "../providers/apple-token";
 import { providerMessages } from "../providers/messages";
-import { verifySpotify } from "../providers/spotify-account";
+import {
+  currentSpotifyVersion,
+  saveSpotifyResult,
+  spotifyVersion,
+  verifySpotify,
+  withRenewal,
+} from "../providers/spotify-account";
 
 const requireApple = (context: Context) => {
   const { apple, env } = getServices(context);
@@ -89,35 +95,40 @@ export const providersRouter = {
       throw new ORPCError("FORBIDDEN");
     }
     const userId = context.session.user.id;
-    const token = await services.getSpotifyAccessToken(userId);
-    const result = token
-      ? await verifySpotify(token, services.env.spotifyApiBaseUrl)
-      : ({ status: "error", errorCode: "SPOTIFY_TOKEN_INVALID" } as const);
-    const values = {
-      externalId: null,
-      displayName: null,
-      ...result,
+    const { signal, renewal } = context.runtime.spotifyOperation(userId);
+    const guard = (response?: Response, retry?: number) => {
+      signal.throwIfAborted();
+      services.spotifyLimit?.(userId, response, retry);
     };
-    await context.db
-      .insert(providerLink)
-      .values({
-        id: crypto.randomUUID(),
-        userId,
-        provider: "spotify",
-        ...values,
-      })
-      .onConflictDoUpdate({
-        target: [providerLink.userId, providerLink.provider],
-        set: values,
-      });
+    guard();
+    const original = await spotifyVersion(context.db, userId);
+    guard();
+    const token = await withRenewal(
+      userId,
+      (_, response, retry) => guard(response, retry),
+      () => services.getSpotifyAccessToken(userId),
+      renewal
+    );
+    const version = await currentSpotifyVersion(
+      context.db,
+      userId,
+      original,
+      signal
+    );
+    const result = token
+      ? await verifySpotify(token, services.env.spotifyApiBaseUrl, guard)
+      : ({ status: "error", errorCode: "SPOTIFY_TOKEN_INVALID" } as const);
+    await saveSpotifyResult(context.db, userId, version, result, signal);
+    signal.throwIfAborted();
     if (result.status === "error") {
-      await services.unlinkSpotify(userId);
+      context.runtime.spotifyConnection(userId, false);
       const code = result.errorCode;
       throw new ORPCError("FORBIDDEN", {
         message: providerMessages[code],
         data: { code },
       });
     }
+    context.runtime.spotifyConnection(userId, true);
     return result;
   }),
 
@@ -126,6 +137,7 @@ export const providersRouter = {
     .handler(async ({ context, input }) => {
       const userId = context.session.user.id;
       if (input.provider === "spotify") {
+        context.runtime.spotifyConnection(userId, false);
         await getServices(context).unlinkSpotify(userId);
       }
       await context.db
