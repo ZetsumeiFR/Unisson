@@ -52,7 +52,7 @@ const SessionFailure = () => {
 export const Route = createFileRoute("/_auth")({
   component: AuthLayout,
   errorComponent: SessionFailure,
-  beforeLoad: async () => {
+  beforeLoad: async ({ location }) => {
     const session = await readSession();
     // A lookup that failed (429, network) says nothing about the session:
     // only an answer without a session sends the visitor to sign in.
@@ -62,6 +62,8 @@ export const Route = createFileRoute("/_auth")({
     if (!session.data) {
       throw redirect({
         to: "/login",
+        search:
+          location.pathname === "/appairage" ? { redirect: location.href } : {},
       });
     }
     return { session };

@@ -17,6 +17,7 @@ export interface Services {
 }
 
 export interface Context {
+  bearerSession?: boolean;
   db: Database;
   runtime: JamRuntime;
   services?: Services;
