@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@unisson/ui/components/button";
 import {
@@ -24,13 +24,14 @@ import {
   FrameTitle,
 } from "@/components/reui/frame";
 import { QueuePanel } from "@/components/room/queue/queue-panel";
-import { viewerOf } from "@/components/room/viewer";
+import { useViewer } from "@/components/room/use-viewer";
+import { ViewerChecksProvider } from "@/components/room/viewer-checks";
 import { orpc } from "@/utils/orpc";
 
 import { participants, ROLE_LABELS } from "./format";
 import { InvitePanel, RegenerateInvite } from "./invite-panel";
 import { LoadFailure } from "./load-failure";
-import { hasCode, INLINE_ERROR, retryUnlessRefused } from "./request";
+import { hasCode } from "./request";
 import { SpectatorNotice } from "./spectator-notice";
 
 interface RoomColumnProps {
@@ -110,19 +111,8 @@ export interface JamRoomProps {
 
 export const JamRoom = ({ jamId }: JamRoomProps) => {
   const queryClient = useQueryClient();
-  const jam = useQuery(
-    orpc.jam.get.queryOptions({
-      input: { jamId },
-      meta: INLINE_ERROR,
-      retry: retryUnlessRefused,
-    })
-  );
-  const links = useQuery(
-    orpc.providers.status.queryOptions({
-      meta: INLINE_ERROR,
-      retry: retryUnlessRefused,
-    })
-  );
+  // Each region holds its own placeholder while the viewer is not known.
+  const { jam, links, recheck, room, viewer } = useViewer(jamId);
   const { refetch } = jam;
   const { refetch: refetchLinks } = links;
   const handleRetry = useCallback(() => {
@@ -169,10 +159,6 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
     );
   }
 
-  // A copy kept from an earlier visit may name a service the member has left
-  // since. So the jam and the member's links are read again at every visit,
-  // and each region holds its own placeholder until they are in.
-  const room = jam.isFetchedAfterMount ? jam.data : undefined;
   if (room?.member.provider && links.isError) {
     return (
       <RoomColumn>
@@ -182,9 +168,6 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       </RoomColumn>
     );
   }
-  const viewer = room
-    ? viewerOf(room, links.isFetchedAfterMount ? links.data : undefined)
-    : undefined;
 
   return (
     <RoomColumn wide>
@@ -205,10 +188,14 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
       ) : (
         <RoomHeaderSkeleton />
       )}
-      {viewer && !viewer.catalogue ? <SpectatorNotice jamId={jamId} /> : null}
+      {viewer && !viewer.catalogue ? (
+        <SpectatorNotice jamId={jamId} onRefused={recheck} />
+      ) : null}
       <div className="grid items-start gap-4 lg:grid-cols-3">
         <div className="min-w-0 lg:col-span-2">
-          <QueuePanel jamId={jamId} viewer={viewer} />
+          <ViewerChecksProvider jamId={jamId} onMoved={recheck} viewer={viewer}>
+            <QueuePanel jamId={jamId} viewer={viewer} />
+          </ViewerChecksProvider>
         </div>
         <Frame className="min-w-0" spacing="sm">
           <FrameHeader>
@@ -223,6 +210,7 @@ export const JamRoom = ({ jamId }: JamRoomProps) => {
                   <RegenerateInvite
                     jamId={jamId}
                     onCodeChange={handleCodeChange}
+                    onRefused={recheck}
                   />
                 ) : null}
               </InvitePanel>

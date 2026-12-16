@@ -6,19 +6,30 @@ import {
   CommandInput,
 } from "@unisson/ui/components/command";
 import { DialogClose } from "@unisson/ui/components/dialog";
-import { useCallback, useRef, useState } from "react";
+import { Skeleton } from "@unisson/ui/components/skeleton";
+import type { ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ProviderId } from "@/components/app-shell/provider-logo";
 import { ProviderLogo } from "@/components/app-shell/provider-logo";
-import { INLINE_ERROR, retryUnlessRefused } from "@/components/jams/request";
+import { INLINE_ERROR } from "@/components/jams/request";
 import { SERVICES } from "@/components/providers/services";
-import { useViewerRecheck } from "@/components/room/use-viewer-recheck";
-import type { Catalogue } from "@/components/room/viewer";
+import type { Catalogue, Viewer } from "@/components/room/viewer";
 import { scopeOf } from "@/components/room/viewer";
+import {
+  retryUnlessMoved,
+  useViewerChecks,
+  ViewerMoved,
+} from "@/components/room/viewer-checks";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { orpc } from "@/utils/orpc";
 
-import { SearchList, SearchNotice, statusOf, viewOf } from "./search-body";
+import {
+  SearchList,
+  SearchNotice,
+  SearchSkeleton,
+  statusOf,
+  viewOf,
+} from "./search-body";
 import type { FoundTrack } from "./search-result";
 
 /** A catalogue is asked once typing has paused this long. */
@@ -30,14 +41,56 @@ const ATTRIBUTION_SIZE = 21;
 
 const NO_RESULTS: readonly FoundTrack[] = [];
 
+/** Spotify and Apple Music are asked as the member types. */
+const AS_TYPED = { retry: retryUnlessMoved, staleTime: FRESH_MS } as const;
 /**
- * Whether an answer came from another service than the one searched, as when
- * the member changes service on another device while this search is open.
+ * YouTube Music is asked when the member says so and at no other time, since
+ * each search spends a daily quota: not on a return to the window, not after
+ * a failure, and not twice for the same words.
  */
-const isForeign = (
-  tracks: readonly FoundTrack[] | undefined,
-  provider: ProviderId
-): boolean => tracks?.some((track) => track.provider !== provider) ?? false;
+const ON_DEMAND = {
+  refetchOnMount: false,
+  refetchOnReconnect: false,
+  refetchOnWindowFocus: false,
+  retry: false,
+  retryOnMount: false,
+  staleTime: Number.POSITIVE_INFINITY,
+} as const;
+
+interface SearchFooterProps {
+  /** The service searched. */
+  readonly children?: ReactNode;
+}
+
+/**
+ * « Fermer » sits outside `Command`, which takes the Enter key from anything
+ * inside it.
+ */
+const SearchFooter = ({ children }: SearchFooterProps) => (
+  <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t px-2 py-1.5 text-xs">
+    <span className="flex min-w-0 items-center gap-2">{children}</span>
+    <DialogClose render={<Button size="xs" variant="ghost" />}>
+      <span className="truncate">Fermer</span>
+    </DialogClose>
+  </div>
+);
+
+/**
+ * Stands in for the search while the room reads again who is looking: no
+ * catalogue is asked before the server has said which one is the member's.
+ */
+const SearchOnHold = () => (
+  <div aria-busy="true" className="flex min-w-0 flex-col">
+    <div className="border-b">
+      <Skeleton className="h-8 w-full" />
+    </div>
+    <SearchSkeleton />
+    <p className="sr-only" role="status">
+      Vérification de ton service…
+    </p>
+    <SearchFooter />
+  </div>
+);
 
 interface TrackSearchProps {
   /** The member's catalogue: the one searched. */
@@ -52,6 +105,7 @@ interface TrackSearchProps {
  */
 const TrackSearch = ({ catalogue, jamId }: TrackSearchProps) => {
   const { provider } = catalogue;
+  const checks = useViewerChecks();
   const [draft, setDraft] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [notice, setNotice] = useState("");
@@ -61,27 +115,52 @@ const TrackSearch = ({ catalogue, jamId }: TrackSearchProps) => {
   const paused = useDebouncedValue(typed, TYPING_PAUSE_MS);
   const term = onDemand ? submitted : paused;
   const input = { jamId, q: term };
-  const fresh = onDemand ? Number.POSITIVE_INFINITY : FRESH_MS;
   const search = useQuery(
     orpc.catalog.search.queryOptions({
       enabled: term !== "",
       input,
       meta: INLINE_ERROR,
+      queryFn: async ({ signal }) => {
+        // The server searches the service the member is on when the request
+        // arrives. Nothing is sent before it has said that this is still the
+        // one searched here: elsewhere, the same words could spend YouTube
+        // Music's quota.
+        await checks.confirm(signal);
+        const found = await checks.guard(
+          orpc.catalog.search.call(input, { signal })
+        );
+        // An answer names its service, not its storefront: it is kept only if
+        // the member did not move while it was read.
+        await checks.confirm(signal);
+        if (found.some((track) => track.provider !== provider)) {
+          throw checks.moved();
+        }
+        return found;
+      },
       // An answer is kept under the catalogue it was asked of.
       queryKey: [
         ...orpc.catalog.search.queryKey({ input }),
         scopeOf(catalogue),
       ],
-      // A YouTube Music search is never repeated on its own.
-      retry: onDemand ? false : retryUnlessRefused,
-      // An answer from another service is never the one to show again.
-      staleTime: ({ state }) => (isForeign(state.data, provider) ? 0 : fresh),
+      ...(onDemand ? ON_DEMAND : AS_TYPED),
     })
   );
   const { refetch } = search;
-  const foreign = isForeign(search.data, provider);
-  useViewerRecheck(jamId, foreign);
-  const results = foreign ? undefined : search.data;
+  // A search that found the member moved has not failed: the room is reading
+  // them again, and the search starts over.
+  const isFailed = search.isError && !(search.error instanceof ViewerMoved);
+  const results = search.data;
+  // The field takes the focus when a search starts over, as when the dialog
+  // opens. A frame later: the dialog first notes where the focus was, to give
+  // it back on closing.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+    };
+  }, []);
   const handleSubmit = useCallback(() => {
     setSubmitted(typed);
   }, [typed]);
@@ -97,7 +176,7 @@ const TrackSearch = ({ catalogue, jamId }: TrackSearchProps) => {
     SERVICES.find((entry) => entry.logo === provider)?.name ?? "ton service";
   const caption = onDemand ? "Recherche limitée (quota YouTube)" : service;
   const view = viewOf({
-    isError: search.isError,
+    isError: isFailed,
     onDemand,
     results,
     term,
@@ -143,35 +222,30 @@ const TrackSearch = ({ catalogue, jamId }: TrackSearchProps) => {
       <p className="sr-only" role="status">
         {notice}
       </p>
-      <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t px-2 py-1.5 text-xs">
-        <span className="flex min-w-0 items-center gap-2">
-          <ProviderLogo provider={provider} size={ATTRIBUTION_SIZE} />
-          <span className="min-w-0">{caption}</span>
-        </span>
-        <DialogClose render={<Button size="xs" variant="ghost" />}>
-          <span className="truncate">Fermer</span>
-        </DialogClose>
-      </div>
+      <SearchFooter>
+        <ProviderLogo provider={provider} size={ATTRIBUTION_SIZE} />
+        <span className="min-w-0">{caption}</span>
+      </SearchFooter>
     </div>
   );
 };
 
 export interface TrackSearchDialogProps {
-  /** The member's catalogue: the one searched. */
-  readonly catalogue: Catalogue;
   readonly jamId: string;
   readonly onOpenChange: (open: boolean) => void;
   /** Called once the opening or closing animation has ended. */
   readonly onOpenChangeComplete: (open: boolean) => void;
   readonly open: boolean;
+  /** Unknown while the room reads again who is looking. */
+  readonly viewer: Viewer | undefined;
 }
 
 export const TrackSearchDialog = ({
-  catalogue,
   jamId,
   onOpenChange,
   onOpenChangeComplete,
   open,
+  viewer,
 }: TrackSearchDialogProps) => (
   <CommandDialog
     className="sm:max-w-lg"
@@ -183,6 +257,14 @@ export const TrackSearchDialog = ({
   >
     {/* Keyed by catalogue: nothing typed or found for one outlives a change
         of service. */}
-    <TrackSearch catalogue={catalogue} jamId={jamId} key={scopeOf(catalogue)} />
+    {viewer?.catalogue ? (
+      <TrackSearch
+        catalogue={viewer.catalogue}
+        jamId={jamId}
+        key={scopeOf(viewer.catalogue)}
+      />
+    ) : (
+      <SearchOnHold />
+    )}
   </CommandDialog>
 );

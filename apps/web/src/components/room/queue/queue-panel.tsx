@@ -3,7 +3,13 @@ import { Button } from "@unisson/ui/components/button";
 import { Skeleton } from "@unisson/ui/components/skeleton";
 import { ListMusicIcon, PlusIcon } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
-import { useCallback, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { tracks } from "@/components/jams/format";
 import { ListEmpty } from "@/components/jams/list-empty";
@@ -16,15 +22,15 @@ import {
   FrameTitle,
 } from "@/components/reui/frame";
 import { TrackSearchDialog } from "@/components/room/search/track-search-dialog";
-import { useViewerRecheck } from "@/components/room/use-viewer-recheck";
 import type { Viewer } from "@/components/room/viewer";
 import { scopeOf } from "@/components/room/viewer";
+import { useViewerChecks, ViewerMoved } from "@/components/room/viewer-checks";
 import type { PlusOutlineIconHandle } from "@/reui/icons/animated/outline/plus-outline";
 import { PlusOutlineIcon } from "@/reui/icons/animated/outline/plus-outline";
 
 import { HostQueue } from "./host-queue";
 import type { Queue } from "./queue-data";
-import { isForeign, queueOptions } from "./queue-data";
+import { queueOptions } from "./queue-data";
 import { ReadOnlyQueue } from "./queue-list";
 
 const SKELETON_ROWS = ["first", "second", "third"] as const;
@@ -162,21 +168,47 @@ const QueueBody = ({
 };
 
 interface ViewerQueueProps {
+  /** The header's button, which takes the focus back when the search closes. */
+  readonly addRef: RefObject<HTMLButtonElement | null>;
+  /** Whether this view was last taken down under the control that had the focus. */
+  readonly focusLostRef: RefObject<boolean>;
   readonly jamId: string;
+  readonly onAdd: () => void;
+  readonly titleRef: RefObject<HTMLHeadingElement | null>;
   readonly viewer: Viewer;
 }
 
-const ViewerQueue = ({ jamId, viewer }: ViewerQueueProps) => {
+const ViewerQueue = ({
+  addRef,
+  focusLostRef,
+  jamId,
+  onAdd,
+  titleRef,
+  viewer,
+}: ViewerQueueProps) => {
   const { catalogue } = viewer;
-  const scope = scopeOf(catalogue);
-  const list = useQuery(queueOptions(jamId, scope));
-  // The kit draws the search dialog's title outside its popup, where it would
-  // stay in the page as a heading once closed. So the dialog is mounted only
-  // from its opening to the end of its closing animation.
-  const [search, setSearch] = useState<"closed" | "open" | "closing">("closed");
-  const titleRef = useRef<HTMLHeadingElement>(null);
-  const addRef = useRef<HTMLButtonElement>(null);
+  const checks = useViewerChecks();
+  const list = useQuery(queueOptions(jamId, catalogue, checks));
   const iconRef = useRef<PlusOutlineIconHandle | null>(null);
+  // The room takes this view down while it reads again who is looking. When
+  // that happens under a control that had the focus, the queue's title takes
+  // it once the queue is drawn again, instead of leaving it nowhere.
+  useLayoutEffect(() => {
+    if (focusLostRef.current && document.activeElement === document.body) {
+      titleRef.current?.focus();
+    }
+    focusLostRef.current = false;
+    const frame = titleRef.current?.closest("[data-slot=frame]");
+    return () => {
+      // A confirmation opened from a row is drawn outside the frame, and goes
+      // with it. While it waits for its answer its button is disabled, and
+      // the browser may already have taken the focus from it.
+      focusLostRef.current = Boolean(
+        frame?.contains(document.activeElement) ||
+          document.querySelector("[role=alertdialog]")
+      );
+    };
+  }, [focusLostRef, titleRef]);
   const { refetch } = list;
   const handleRetry = useCallback(() => {
     refetch();
@@ -184,30 +216,22 @@ const ViewerQueue = ({ jamId, viewer }: ViewerQueueProps) => {
   const startIcon = useCallback(() => {
     iconRef.current?.startAnimation();
   }, []);
-  const openSearch = useCallback(() => {
-    setSearch("open");
-  }, []);
   // The empty state's button goes away with the first track. Focus moves to
   // the header's button first, so closing the dialog returns it there.
-  const openSearchFromEmpty = useCallback(() => {
+  const addFromEmpty = useCallback(() => {
     addRef.current?.focus();
-    setSearch("open");
-  }, []);
-  const handleSearchOpenChange = useCallback((open: boolean) => {
-    setSearch(open ? "open" : "closing");
-  }, []);
-  const handleSearchSettled = useCallback((open: boolean) => {
-    if (!open) {
-      setSearch("closed");
-    }
-  }, []);
+    onAdd();
+  }, [addRef, onAdd]);
 
-  // A copy read while the member was changing service belongs to another
-  // catalogue than the one this view stands for: none of it is shown.
-  const foreign = list.data ? isForeign(list.data, catalogue) : false;
-  useViewerRecheck(jamId, foreign);
-  const queue = foreign ? undefined : list.data;
+  const queue = list.data;
   const count = queue ? queue.upcoming.length + (queue.current ? 1 : 0) : 0;
+  // A read that has just found the viewer moved has not failed: the room is
+  // reading them again, and shows the queue that is theirs then. If the same
+  // viewer comes back, the read is not sent again on its own, and its failure
+  // shows here with a retry.
+  const isMoving =
+    list.error instanceof ViewerMoved && list.isFetchedAfterMount;
+  const isFailed = list.isError && !isMoving;
 
   return (
     <QueueFrame
@@ -215,7 +239,7 @@ const ViewerQueue = ({ jamId, viewer }: ViewerQueueProps) => {
         catalogue ? (
           <Button
             className="max-w-full"
-            onClick={openSearch}
+            onClick={onAdd}
             onFocus={startIcon}
             onMouseEnter={startIcon}
             ref={addRef}
@@ -235,44 +259,102 @@ const ViewerQueue = ({ jamId, viewer }: ViewerQueueProps) => {
       titleRef={titleRef}
     >
       <QueueBody
-        failed={list.isError}
+        failed={isFailed}
         focusAfterRef={titleRef}
         jamId={jamId}
-        onAdd={openSearchFromEmpty}
+        onAdd={addFromEmpty}
         onRetry={handleRetry}
         queue={queue}
         retrying={list.isFetching}
-        scope={scope}
+        scope={scopeOf(catalogue)}
         viewer={viewer}
       />
-      {catalogue && search !== "closed" ? (
-        <TrackSearchDialog
-          catalogue={catalogue}
-          jamId={jamId}
-          onOpenChange={handleSearchOpenChange}
-          onOpenChangeComplete={handleSearchSettled}
-          open={search === "open"}
-        />
-      ) : null}
     </QueueFrame>
   );
 };
 
 export interface QueuePanelProps {
   readonly jamId: string;
-  /** Unknown until the jam and, for a member who listens, their links are read. */
+  /**
+   * Unknown until the jam and, for a member who listens, their links are read,
+   * and again whenever something casts doubt on them.
+   */
   readonly viewer: Viewer | undefined;
 }
 
 /**
  * The queue is read once the viewer is known: its rows are those of the
- * viewer's catalogue, and are kept under that catalogue's name.
+ * viewer's catalogue, and are kept under that catalogue's name. Without a
+ * known viewer the panel offers nothing to act on.
  */
-export const QueuePanel = ({ jamId, viewer }: QueuePanelProps) =>
-  viewer ? (
-    <ViewerQueue jamId={jamId} viewer={viewer} />
-  ) : (
-    <QueueFrame>
-      <QueueSkeleton />
-    </QueueFrame>
+export const QueuePanel = ({ jamId, viewer }: QueuePanelProps) => {
+  // The kit draws the search dialog's title outside its popup, where it would
+  // stay in the page as a heading once closed. So the dialog is mounted only
+  // from its opening to the end of its closing animation. Its state is kept
+  // here, so that it stays open while the room reads again who is looking.
+  const [search, setSearch] = useState<"closed" | "open" | "closing">("closed");
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const focusLostRef = useRef(false);
+  const searchedRef = useRef(false);
+  const openSearch = useCallback(() => {
+    searchedRef.current = true;
+    setSearch("open");
+  }, []);
+  const handleSearchOpenChange = useCallback((open: boolean) => {
+    setSearch(open ? "open" : "closing");
+  }, []);
+  const handleSearchSettled = useCallback((open: boolean) => {
+    if (!open) {
+      setSearch("closed");
+    }
+  }, []);
+  // A dialog gives the focus back to the button that opened it. That button
+  // may be gone by then, redrawn or taken away with the member's service: the
+  // header's button takes the focus if there is one, else the queue's title.
+  // A frame later, once the dialog has had its turn.
+  useEffect(() => {
+    if (search !== "closed" || !searchedRef.current) {
+      return;
+    }
+    searchedRef.current = false;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        (addRef.current ?? titleRef.current)?.focus();
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+    };
+  }, [search]);
+  // A spectator has no catalogue to search: a search left open closes.
+  const isSpectating = viewer !== undefined && viewer.catalogue === null;
+
+  return (
+    <>
+      {viewer ? (
+        <ViewerQueue
+          addRef={addRef}
+          focusLostRef={focusLostRef}
+          jamId={jamId}
+          onAdd={openSearch}
+          titleRef={titleRef}
+          viewer={viewer}
+        />
+      ) : (
+        <QueueFrame titleRef={titleRef}>
+          <QueueSkeleton />
+        </QueueFrame>
+      )}
+      {search === "closed" ? null : (
+        <TrackSearchDialog
+          jamId={jamId}
+          onOpenChange={handleSearchOpenChange}
+          onOpenChangeComplete={handleSearchSettled}
+          open={search === "open" && !isSpectating}
+          viewer={viewer}
+        />
+      )}
+    </>
   );
+};

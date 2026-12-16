@@ -14,10 +14,11 @@ import {
   SortableItem,
   SortableItemHandle,
 } from "@/components/reui/sortable";
+import { useViewerChecks, ViewerMoved } from "@/components/room/viewer-checks";
 import { orpc } from "@/utils/orpc";
 
 import type { Queue, QueueEntry } from "./queue-data";
-import { entryTitle, queueKey, scopedQueueKey } from "./queue-data";
+import { entryTitle, rereadQueue, scopedQueueKey } from "./queue-data";
 import { CurrentRow, ROWS } from "./queue-list";
 import { QueueRow } from "./queue-row";
 import { RemoveTrack } from "./remove-track";
@@ -138,16 +139,26 @@ export const HostQueue = ({
   const queryClient = useQueryClient();
   const hintId = useId();
   const { upcoming, version } = queue;
+  const checks = useViewerChecks();
   const { mutate } = useMutation(
     orpc.queue.move.mutationOptions({
+      // An order is saved only for a host the server still takes for one.
+      mutationFn: async (input) => {
+        await checks.confirm();
+        return checks.guard(orpc.queue.move.call(input));
+      },
       onError: (error) => {
+        // The room is reading again who is looking: it shows what changed.
+        if (error instanceof ViewerMoved) {
+          return;
+        }
         toast.error("Ordre non enregistré", {
           description: moveFailure(error),
         });
       },
       // The order on screen was set before the answer: read the saved one.
       onSettled: () => {
-        queryClient.invalidateQueries({ queryKey: queueKey(jamId) });
+        rereadQueue(queryClient, jamId);
       },
       // The next move must quote this version, even before that read lands.
       onSuccess: (saved) => {

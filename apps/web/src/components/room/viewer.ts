@@ -71,6 +71,17 @@ export const viewerOf = (
 };
 
 /**
+ * What a member's links say that the room depends on: which services are
+ * linked, and the Apple Music storefront. Two answers that differ here are a
+ * change of links.
+ */
+export const linkFacts = (links: Links): string =>
+  [
+    ...SERVICES.map((service) => `${service.id}:${links[service.id].linked}`),
+    links.apple.storefront ?? "",
+  ].join("|");
+
+/**
  * Names a catalogue. Every copy of the queue and of a search is filed under
  * the catalogue it was read for, so a member who changes service or storefront
  * is never handed the previous one's titles, covers or identifiers.

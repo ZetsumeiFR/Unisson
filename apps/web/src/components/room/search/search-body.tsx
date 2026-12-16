@@ -76,7 +76,7 @@ export const statusOf = (view: SearchView, count: number): string => {
   return "";
 };
 
-const SearchSkeleton = () => (
+export const SearchSkeleton = () => (
   <div aria-hidden="true" className="flex flex-col">
     {SKELETON_ROWS.map((row) => (
       <div className="flex items-center gap-2 px-2 py-2" key={row}>

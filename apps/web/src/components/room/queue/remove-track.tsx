@@ -18,10 +18,11 @@ import type { RefObject } from "react";
 import { useCallback, useState } from "react";
 
 import { failureCause, hasCode } from "@/components/jams/request";
+import { useViewerChecks, ViewerMoved } from "@/components/room/viewer-checks";
 import { REVEAL } from "@/lib/reveal";
 import { orpc } from "@/utils/orpc";
 
-import { queueKey } from "./queue-data";
+import { rereadQueue } from "./queue-data";
 
 const removeFailure = (error: unknown): string => {
   if (hasCode(error, "FORBIDDEN")) {
@@ -56,19 +57,27 @@ export const RemoveTrack = ({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [isRemoved, setIsRemoved] = useState(false);
+  const checks = useViewerChecks();
   const { error, isError, isPending, mutate, reset } = useMutation(
     orpc.queue.remove.mutationOptions({
+      // A track is removed only for a host the server still takes for one.
+      mutationFn: async (input) => {
+        await checks.confirm();
+        return checks.guard(orpc.queue.remove.call(input));
+      },
       // A refusal means the list on screen is out of date: read it again.
       onError: () => {
-        queryClient.invalidateQueries({ queryKey: queueKey(jamId) });
+        rereadQueue(queryClient, jamId);
       },
       onSuccess: () => {
         setIsRemoved(true);
         setOpen(false);
-        queryClient.invalidateQueries({ queryKey: queueKey(jamId) });
+        rereadQueue(queryClient, jamId);
       },
     })
   );
+  // The room is reading again a viewer who moved: it shows what changed.
+  const isRefused = isError && !(error instanceof ViewerMoved);
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -112,7 +121,7 @@ export const RemoveTrack = ({
             « {title} » quittera la file d'attente de tous les participants.
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {isError ? (
+        {isRefused ? (
           <p className={cn("text-destructive text-xs", REVEAL)} role="alert">
             {removeFailure(error)}
           </p>

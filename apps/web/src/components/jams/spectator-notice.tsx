@@ -19,7 +19,12 @@ import { REVEAL } from "@/lib/reveal";
 import { orpc } from "@/utils/orpc";
 
 import { LoadFailure } from "./load-failure";
-import { failureCause, INLINE_ERROR, retryUnlessRefused } from "./request";
+import {
+  failureCause,
+  hasCode,
+  INLINE_ERROR,
+  retryUnlessRefused,
+} from "./request";
 
 interface NoticeFrameProps {
   readonly action: ReactNode;
@@ -49,9 +54,14 @@ const SPECTATOR = "Tu suis ce jam en spectateur, sans l'entendre.";
 
 export interface SpectatorNoticeProps {
   readonly jamId: string;
+  /**
+   * Called when the server refuses to let the member listen: the service the
+   * notice offers is no longer linked, or the member is no longer in the jam.
+   */
+  readonly onRefused: () => void;
 }
 
-export const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
+export const SpectatorNotice = ({ jamId, onRefused }: SpectatorNoticeProps) => {
   const queryClient = useQueryClient();
   const status = useQuery(
     orpc.providers.status.queryOptions({
@@ -61,6 +71,11 @@ export const SpectatorNotice = ({ jamId }: SpectatorNoticeProps) => {
   );
   const listen = useMutation(
     orpc.jam.setProvider.mutationOptions({
+      onError: (failure) => {
+        if (hasCode(failure, "BAD_REQUEST", "FORBIDDEN")) {
+          onRefused();
+        }
+      },
       onSuccess: () => {
         queryClient.invalidateQueries({
           queryKey: orpc.jam.get.queryKey({ input: { jamId } }),

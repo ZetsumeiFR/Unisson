@@ -7,8 +7,9 @@ import { CircleAlertIcon } from "lucide-react";
 import { useCallback } from "react";
 
 import { failureCause, hasCode } from "@/components/jams/request";
-import { queueKey } from "@/components/room/queue/queue-data";
+import { rereadQueue } from "@/components/room/queue/queue-data";
 import { TrackArtwork } from "@/components/room/queue/track-artwork";
+import { useViewerChecks, ViewerMoved } from "@/components/room/viewer-checks";
 import { orpc } from "@/utils/orpc";
 
 export type FoundTrack =
@@ -41,17 +42,28 @@ export interface SearchResultProps {
  */
 export const SearchResult = ({ jamId, onNotice, track }: SearchResultProps) => {
   const queryClient = useQueryClient();
+  const checks = useViewerChecks();
   const { error, isError, isPending, isSuccess, mutate } = useMutation(
     orpc.queue.add.mutationOptions({
+      // A track is added only from the catalogue the member is still on.
+      mutationFn: async (input) => {
+        await checks.confirm();
+        return checks.guard(orpc.queue.add.call(input));
+      },
       onError: (failure) => {
+        // The search starts over for a viewer who moved: nothing to report.
+        if (failure instanceof ViewerMoved) {
+          return;
+        }
         onNotice(`« ${track.title} » : ${addFailure(failure)}`);
       },
       onSuccess: () => {
         onNotice(`« ${track.title} » ajouté à la file.`);
-        queryClient.invalidateQueries({ queryKey: queueKey(jamId) });
+        rereadQueue(queryClient, jamId);
       },
     })
   );
+  const isRefused = isError && !(error instanceof ViewerMoved);
   const handleSelect = useCallback(() => {
     if (isPending) {
       return;
@@ -68,7 +80,7 @@ export const SearchResult = ({ jamId, onNotice, track }: SearchResultProps) => {
       <TrackArtwork src={track.artworkUrl} />
       <div className="min-w-0 flex-1 wrap-anywhere">
         <p className="text-sm font-medium">{track.title}</p>
-        {isError ? (
+        {isRefused ? (
           <p className="text-destructive group-data-selected/command-item:text-foreground flex items-start gap-1 text-xs">
             <CircleAlertIcon
               aria-hidden="true"
